@@ -64,6 +64,7 @@ fun RewSpectrumCanvas(
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
+        if (w < 64f || h < 64f) return@Canvas
         val leftPad = 36f
         val rightPad = 14f
         val topPad = 16f
@@ -84,14 +85,19 @@ fun RewSpectrumCanvas(
             val x = freqToX(f)
             drawLine(gridColor, Offset(x, topPad), Offset(x, topPad + plotH), strokeWidth = 1f)
             val lbl = if (f >= 1000f) "${(f / 1000f).toInt()}k" else "${f.toInt()}"
-            drawText(
-                textMeasurer = textMeasurer,
+            val layout = textMeasurer.measure(
                 text = lbl,
-                topLeft = Offset(x - 10f, topPad + plotH + 4f),
                 style = TextStyle(
                     color = labelColor,
                     fontSize = 9.sp,
                     fontFamily = JetBrainsMonoFamily
+                )
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(
+                    (x - layout.size.width / 2f).coerceIn(0f, (w - layout.size.width).coerceAtLeast(0f)),
+                    (topPad + plotH + 4f).coerceIn(0f, (h - layout.size.height).coerceAtLeast(0f))
                 )
             )
         }
@@ -106,11 +112,16 @@ fun RewSpectrumCanvas(
                 RewPlotMode.PHASE_DELAY -> "${180 - i * 90}°"
                 RewPlotMode.IMPULSE -> "${"%.1f".format(1.0f - i * 0.5f)}"
             }
-            drawText(
-                textMeasurer = textMeasurer,
+            val layout = textMeasurer.measure(
                 text = dbLabel,
-                topLeft = Offset(2f, y - 7f),
                 style = TextStyle(color = labelColor, fontSize = 8.sp, fontFamily = JetBrainsMonoFamily)
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(
+                    2f,
+                    (y - layout.size.height / 2f).coerceIn(0f, (h - layout.size.height).coerceAtLeast(0f))
+                )
             )
         }
 
@@ -316,6 +327,7 @@ fun CarCabinStageCanvas(
     ) {
         val w = size.width
         val h = size.height
+        if (w < 64f || h < 64f) return@Canvas
 
         // Top-down futuristic car chassis silhouette
         val chassisLeft = w * 0.12f
@@ -413,10 +425,8 @@ fun CarCabinStageCanvas(
                 center = Offset(cx, cy),
                 style = Stroke(width = if (isSelected) 3.5f else 2f)
             )
-            drawText(
-                textMeasurer = textMeasurer,
+            val labelLayout = textMeasurer.measure(
                 text = ch.channel.shortLabel,
-                topLeft = Offset(cx - 11f, cy - 8f),
                 style = TextStyle(
                     color = if (ch.detected) Color.White else Color(0xFF6B778E),
                     fontSize = 10.sp,
@@ -424,15 +434,27 @@ fun CarCabinStageCanvas(
                     fontFamily = JetBrainsMonoFamily
                 )
             )
+            drawText(
+                textLayoutResult = labelLayout,
+                topLeft = Offset(
+                    (cx - labelLayout.size.width / 2f).coerceIn(0f, (w - labelLayout.size.width).coerceAtLeast(0f)),
+                    (cy - labelLayout.size.height / 2f).coerceIn(0f, (h - labelLayout.size.height).coerceAtLeast(0f))
+                )
+            )
             if (ch.detected) {
-                drawText(
-                    textMeasurer = textMeasurer,
+                val delayLayout = textMeasurer.measure(
                     text = "${"%.2f".format(ch.delayMs)}ms",
-                    topLeft = Offset(cx - 19f, cy + 25f),
                     style = TextStyle(
                         color = nodeColor,
                         fontSize = 8.sp,
                         fontFamily = JetBrainsMonoFamily
+                    )
+                )
+                drawText(
+                    textLayoutResult = delayLayout,
+                    topLeft = Offset(
+                        (cx - delayLayout.size.width / 2f).coerceIn(0f, (w - delayLayout.size.width).coerceAtLeast(0f)),
+                        (cy + 25f).coerceIn(0f, (h - delayLayout.size.height).coerceAtLeast(0f))
                     )
                 )
             }
@@ -450,6 +472,7 @@ fun HarmonicOvertoneCanvas(
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
+        if (w < 64f || h < 64f) return@Canvas
         val slotW = w / harmonics.size.coerceAtLeast(1)
         val barW = slotW * 0.48f
         val topPad = 14f
@@ -471,14 +494,19 @@ fun HarmonicOvertoneCanvas(
                 size = Size(barW, barH),
                 cornerRadius = CornerRadius(6f, 6f)
             )
-            drawText(
-                textMeasurer = textMeasurer,
+            val layout = textMeasurer.measure(
                 text = labels.getOrElse(idx) { "" },
-                topLeft = Offset(x - 4f, topPad + plotH + 4f),
                 style = TextStyle(
                     color = Color(0xFF9FB0CC),
                     fontSize = 8.sp,
                     fontFamily = JetBrainsMonoFamily
+                )
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(
+                    (x + barW / 2f - layout.size.width / 2f).coerceIn(0f, (w - layout.size.width).coerceAtLeast(0f)),
+                    (topPad + plotH + 4f).coerceIn(0f, (h - layout.size.height).coerceAtLeast(0f))
                 )
             )
         }

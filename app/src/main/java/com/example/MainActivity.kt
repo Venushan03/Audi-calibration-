@@ -80,6 +80,7 @@ import com.example.ui.theme.ApexTuneTheme
 import com.example.ui.theme.NeonCyan
 import com.example.viewmodel.ApexTuneViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -113,15 +114,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun isFirebaseInitialized(context: android.content.Context): Boolean =
+    runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+
 @Composable
 fun ApexTuneRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    val context = LocalContext.current
+    val firebaseReady = remember { isFirebaseInitialized(context) }
+    var currentUser by remember {
+        mutableStateOf(
+            if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
+    DisposableEffect(firebaseReady) {
+        if (!firebaseReady) return@DisposableEffect onDispose {}
+        val auth = runCatching { Firebase.auth }.getOrNull()
+            ?: return@DisposableEffect onDispose {}
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
@@ -130,7 +143,9 @@ fun ApexTuneRoot() {
         ApexTuneStudioHost(
             currentUserId = user?.uid,
             userEmail = user?.email,
-            onAuthStateChanged = { currentUser = Firebase.auth.currentUser }
+            onAuthStateChanged = {
+                currentUser = if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+            }
         )
     }
 }
@@ -144,6 +159,7 @@ fun ApexTuneStudioHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
+    val firebaseReady = remember { isFirebaseInitialized(context) }
 
     val viewModel: ApexTuneViewModel = viewModel(
         key = currentUserId ?: "local_offline_session",
@@ -152,11 +168,18 @@ fun ApexTuneStudioHost(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val db = if (firebaseReady) {
+                    runCatching {
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        FirebaseFirestore.getInstance(databaseId)
+                    }.getOrNull()
+                } else null
+                val auth = if (firebaseReady) {
+                    runCatching { Firebase.auth }.getOrNull()
+                } else null
                 val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 ApexTuneViewModel(
-                    repository = CalibrationRepository(db),
+                    repository = CalibrationRepository(db, auth),
                     cacheManager = LocalCacheManager(app),
                     audioEngine = HardwareAudioEngine(app, engineScope),
                     aiAdvisor = AiAcousticAdvisor(),

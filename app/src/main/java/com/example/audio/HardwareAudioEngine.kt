@@ -57,7 +57,7 @@ class HardwareAudioEngine(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val _devices = MutableStateFlow<List<ConnectedAudioDevice>>(emptyList())
     val devices: StateFlow<List<ConnectedAudioDevice>> = _devices.asStateFlow()
@@ -95,13 +95,26 @@ class HardwareAudioEngine(
     }
 
     init {
-        refreshDevices()
-        audioManager.registerAudioDeviceCallback(deviceCallback, null)
+        try {
+            refreshDevices()
+            audioManager?.registerAudioDeviceCallback(deviceCallback, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioDeviceCallback registration failed", e)
+        }
     }
 
     fun refreshDevices() {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val mgr = audioManager ?: return
+        val outputs = try {
+            mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        val inputs = try {
+            mgr.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        } catch (_: Exception) {
+            emptyArray()
+        }
 
         val mapped = mutableListOf<ConnectedAudioDevice>()
         outputs.forEach { info ->
@@ -177,8 +190,8 @@ class HardwareAudioEngine(
         _activeOutputDevice.value = device
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && device.transport == AudioTransport.BLE_AUDIO) {
             try {
-                val matching = audioManager.availableCommunicationDevices.firstOrNull { it.id == device.id }
-                if (matching != null) audioManager.setCommunicationDevice(matching)
+                val matching = audioManager?.availableCommunicationDevices?.firstOrNull { it.id == device.id }
+                if (matching != null) audioManager?.setCommunicationDevice(matching)
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to force communication device", e)
             }
@@ -187,12 +200,12 @@ class HardwareAudioEngine(
 
     fun sendMediaTransportKey(keyCode: Int) {
         val now = SystemClock.uptimeMillis()
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        audioManager?.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager?.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     fun adjustHeadUnitVolume(raise: Boolean) {
-        audioManager.adjustStreamVolume(
+        audioManager?.adjustStreamVolume(
             AudioManager.STREAM_MUSIC,
             if (raise) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
             AudioManager.FLAG_SHOW_UI
@@ -471,7 +484,7 @@ class HardwareAudioEngine(
         stopTestSignal()
         stopMicRta()
         try {
-            audioManager.unregisterAudioDeviceCallback(deviceCallback)
+            audioManager?.unregisterAudioDeviceCallback(deviceCallback)
             dynamicsProcessing?.release()
             legacyEqualizer?.release()
             legacyBassBoost?.release()

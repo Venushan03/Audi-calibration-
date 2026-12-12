@@ -22,20 +22,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class CalibrationRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = null
 ) {
+    private fun requireFirestore(): FirebaseFirestore {
+        return db ?: throw IllegalStateException("Cloud database is not configured in this build.")
+    }
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
     fun observePresets(userId: String): Flow<List<CalibrationPreset>> = flow {
+        val firestore = requireFirestore()
         val uid = requireUserId()
         check(uid == userId) { "User mismatch" }
         val path = "users/$uid/presets"
         emitAll(
-            db.collection("users").document(uid).collection("presets")
+            firestore.collection("users").document(uid).collection("presets")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -50,7 +55,7 @@ class CalibrationRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    if (exceptionToLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
                     throw error
@@ -59,11 +64,12 @@ class CalibrationRepository(
     }
 
     fun observeMeasurements(userId: String): Flow<List<StoredMeasurement>> = flow {
+        val firestore = requireFirestore()
         val uid = requireUserId()
         check(uid == userId) { "User mismatch" }
         val path = "users/$uid/measurements"
         emitAll(
-            db.collection("users").document(uid).collection("measurements")
+            firestore.collection("users").document(uid).collection("measurements")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -78,7 +84,7 @@ class CalibrationRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    if (exceptionToLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
                     throw error
@@ -93,9 +99,10 @@ class CalibrationRepository(
         val cleanTarget = preset.targetCurve.trim().take(40).ifBlank { "HARMAN_CAR" }
         var docPath = "users/$userId/presets"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user changed" }
-            val collection = db.collection("users").document(uid).collection("presets")
+            val collection = firestore.collection("users").document(uid).collection("presets")
             val docRef = if (preset.id.isNotBlank() && preset.id.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) {
                 collection.document(preset.id)
             } else {
@@ -165,10 +172,11 @@ class CalibrationRepository(
     suspend fun setPresetActive(userId: String, presetId: String, active: Boolean): Result<Unit> {
         val docPath = "users/$userId/presets/$presetId"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
             check(uid == userId)
             require(presetId.isNotBlank())
-            db.collection("users").document(uid).collection("presets").document(presetId)
+            firestore.collection("users").document(uid).collection("presets").document(presetId)
                 .update(
                     mapOf(
                         "active" to active,
@@ -187,10 +195,11 @@ class CalibrationRepository(
     suspend fun deletePreset(userId: String, presetId: String): Result<Unit> {
         val docPath = "users/$userId/presets/$presetId"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
             check(uid == userId)
             require(presetId.isNotBlank())
-            db.collection("users").document(uid).collection("presets").document(presetId).delete().await()
+            firestore.collection("users").document(uid).collection("presets").document(presetId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -203,9 +212,10 @@ class CalibrationRepository(
     suspend fun saveMeasurement(userId: String, measurement: StoredMeasurement): Result<String> {
         var docPath = "users/$userId/measurements"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
             check(uid == userId)
-            val docRef = db.collection("users").document(uid).collection("measurements").document()
+            val docRef = firestore.collection("users").document(uid).collection("measurements").document()
             docPath = docRef.path
             val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
@@ -237,9 +247,10 @@ class CalibrationRepository(
     suspend fun deleteMeasurement(userId: String, measurementId: String): Result<Unit> {
         val docPath = "users/$userId/measurements/$measurementId"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
             check(uid == userId)
-            db.collection("users").document(uid).collection("measurements").document(measurementId).delete().await()
+            firestore.collection("users").document(uid).collection("measurements").document(measurementId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
