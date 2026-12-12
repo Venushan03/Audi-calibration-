@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "CalibrationPreset": {
+      "title": "CalibrationPreset",
+      "description": "User-authored car audio DSP calibration preset including 10-band parametric EQ, time alignment, crossovers, multi-band compression, and harmonic saturation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Preset display name."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Music genre or acoustic profile label."
+        },
+        "vehicleName": {
+          "type": "string",
+          "description": "Car cabin / vehicle profile identifier."
+        },
+        "targetCurve": {
+          "type": "string",
+          "description": "Target house curve identifier."
+        },
+        "masterGainDb": {
+          "type": "number",
+          "description": "Master preamp gain in dB."
+        },
+        "speakerCount": {
+          "type": "integer",
+          "description": "Detected or configured speaker count."
+        },
+        "subwooferEnabled": {
+          "type": "boolean",
+          "description": "Whether dedicated subwoofer channel is active."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this preset is currently loaded in DSP."
+        },
+        "eqGains": {
+          "type": "array",
+          "description": "10-band parametric EQ gain offsets in dB."
+        },
+        "eqFreqs": {
+          "type": "array",
+          "description": "10-band parametric EQ center frequencies in Hz."
+        },
+        "eqQs": {
+          "type": "array",
+          "description": "10-band parametric EQ Q factors."
+        },
+        "timeAlignmentMs": {
+          "type": "object",
+          "description": "Per-channel time alignment delays in ms."
+        },
+        "crossover": {
+          "type": "object",
+          "description": "High-pass and low-pass crossover frequencies and slopes."
+        },
+        "multiband": {
+          "type": "object",
+          "description": "4-band compressor thresholds, ratios, and limiter ceiling."
+        },
+        "saturation": {
+          "type": "object",
+          "description": "Harmonic saturation mode, drive, and harmonic mix."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "genre",
+        "vehicleName",
+        "targetCurve",
+        "masterGainDb",
+        "speakerCount",
+        "subwooferEnabled",
+        "active",
+        "eqGains",
+        "eqFreqs",
+        "eqQs",
+        "timeAlignmentMs",
+        "crossover",
+        "multiband",
+        "saturation",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoredMeasurement": {
+      "title": "StoredMeasurement",
+      "description": "REW-style car cabin acoustic sweep and RTA measurement log.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Measurement title."
+        },
+        "connectionType": {
+          "type": "string",
+          "description": "Audio transport type (Bluetooth A2DP, USB DAC, etc.)."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Connected car audio player or DAC name."
+        },
+        "detectedSpeakers": {
+          "type": "integer",
+          "description": "Number of speakers detected."
+        },
+        "subwooferDetected": {
+          "type": "boolean",
+          "description": "Whether a subwoofer response was detected."
+        },
+        "noiseFloorDb": {
+          "type": "number",
+          "description": "Measured cabin noise floor in dB."
+        },
+        "peakResonanceHz": {
+          "type": "number",
+          "description": "Primary cabin resonance frequency in Hz."
+        },
+        "thdPercent": {
+          "type": "number",
+          "description": "Total harmonic distortion percentage."
+        },
+        "spectrumDb": {
+          "type": "array",
+          "description": "31-point 1/3-octave SPL magnitude measurements."
+        },
+        "aiSummary": {
+          "type": "string",
+          "description": "Optional AI acoustic engineer diagnosis summary."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "connectionType",
+        "deviceName",
+        "detectedSpeakers",
+        "subwooferDetected",
+        "noiseFloorDb",
+        "peakResonanceHz",
+        "thdPercent",
+        "spectrumDb",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/presets/{presetId}": {
+      "schema": {
+        "$ref": "#/entities/CalibrationPreset"
+      },
+      "description": "User-scoped car audio calibration presets."
+    },
+    "/users/{userId}/measurements/{measurementId}": {
+      "schema": {
+        "$ref": "#/entities/StoredMeasurement"
+      },
+      "description": "User-scoped REW acoustic sweep measurements."
+    }
+  }
+}

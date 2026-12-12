@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPreset(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 40 &&
+        data.vehicleName is string && data.vehicleName.size() >= 1 && data.vehicleName.size() <= 80 &&
+        data.targetCurve is string && data.targetCurve.size() >= 1 && data.targetCurve.size() <= 40 &&
+        data.masterGainDb is number && data.masterGainDb >= -24 && data.masterGainDb <= 18 &&
+        data.speakerCount is int && data.speakerCount >= 1 && data.speakerCount <= 16 &&
+        data.subwooferEnabled is bool &&
+        data.active is bool &&
+        data.eqGains is list && data.eqGains.size() <= 32 && (data.eqGains.size() == 0 || data.eqGains[0] is number) &&
+        data.eqFreqs is list && data.eqFreqs.size() <= 32 && (data.eqFreqs.size() == 0 || data.eqFreqs[0] is number) &&
+        data.eqQs is list && data.eqQs.size() <= 32 && (data.eqQs.size() == 0 || data.eqQs[0] is number) &&
+        data.timeAlignmentMs is map && data.timeAlignmentMs.size() <= 16 &&
+        data.crossover is map && data.crossover.size() <= 16 &&
+        data.multiband is map && data.multiband.size() <= 24 &&
+        data.saturation is map && data.saturation.size() <= 16 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMeasurement(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.connectionType is string && data.connectionType.size() >= 1 && data.connectionType.size() <= 40 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        data.detectedSpeakers is int && data.detectedSpeakers >= 1 && data.detectedSpeakers <= 16 &&
+        data.subwooferDetected is bool &&
+        data.noiseFloorDb is number && data.noiseFloorDb >= -120 && data.noiseFloorDb <= 10 &&
+        data.peakResonanceHz is number && data.peakResonanceHz >= 15 && data.peakResonanceHz <= 24000 &&
+        data.thdPercent is number && data.thdPercent >= 0 && data.thdPercent <= 100 &&
+        data.spectrumDb is list && data.spectrumDb.size() <= 64 && (data.spectrumDb.size() == 0 || data.spectrumDb[0] is number) &&
+        (!('aiSummary' in data) || (data.aiSummary is string && data.aiSummary.size() <= 8000)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/presets/{presetId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(presetId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(presetId) &&
+        incoming().keys().hasAll([
+          'userId', 'name', 'genre', 'vehicleName', 'targetCurve',
+          'masterGainDb', 'speakerCount', 'subwooferEnabled', 'active',
+          'eqGains', 'eqFreqs', 'eqQs', 'timeAlignmentMs', 'crossover',
+          'multiband', 'saturation', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'name', 'genre', 'vehicleName', 'targetCurve',
+          'masterGainDb', 'speakerCount', 'subwooferEnabled', 'active',
+          'eqGains', 'eqFreqs', 'eqQs', 'timeAlignmentMs', 'crossover',
+          'multiband', 'saturation', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidPreset(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(presetId) &&
+        isValidPreset(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'genre', 'vehicleName', 'targetCurve', 'masterGainDb',
+            'speakerCount', 'subwooferEnabled', 'active', 'eqGains', 'eqFreqs',
+            'eqQs', 'timeAlignmentMs', 'crossover', 'multiband', 'saturation', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(presetId);
+    }
+
+    match /users/{userId}/measurements/{measurementId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(measurementId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(measurementId) &&
+        incoming().keys().hasAll([
+          'userId', 'title', 'connectionType', 'deviceName', 'detectedSpeakers',
+          'subwooferDetected', 'noiseFloorDb', 'peakResonanceHz', 'thdPercent',
+          'spectrumDb', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'connectionType', 'deviceName', 'detectedSpeakers',
+          'subwooferDetected', 'noiseFloorDb', 'peakResonanceHz', 'thdPercent',
+          'spectrumDb', 'aiSummary', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidMeasurement(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(measurementId) &&
+        isValidMeasurement(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'aiSummary', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(measurementId);
+    }
+  }
+}

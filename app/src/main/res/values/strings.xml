@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">ApexTune DSP</string>
+    <string name="tagline_pro_dsp">Car Audio Calibration &amp; REW Acoustic Suite</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="action_auto_detect">Auto-Detect Speakers</string>
+    <string name="action_run_sweep">Run REW Sweep</string>
+    <string name="action_auto_eq">Auto-EQ Curve</string>
+    <string name="action_ai_analyze">AI System Analysis</string>
+    <string name="action_upload_car">Upload to Car DSP</string>
+    <string name="action_backup_export">Export Backup</string>
+    <string name="action_backup_restore">Restore Backup</string>
+    <string name="action_clear_cache">Purge Cache</string>
+    <string name="mic_permission_needed">Microphone permission enables real-time RTA spectrum and cabin noise detection.</string>
+    <string name="grant_mic">Enable Mic RTA</string>
+</resources>

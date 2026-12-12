@@ -1,0 +1,6 @@
+{
+  "name": "ApexTune DSP",
+  "description": "Pro car audio calibration, REW acoustic analyzer, real-time RTA, speaker auto-detection, time alignment, and multi-band mastering suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
