@@ -134,6 +134,49 @@ enum class RewPlotMode(val label: String) {
     IMPULSE("Impulse")
 }
 
+enum class VisualizerBarStyle(val label: String) {
+    LED_BARS("LED Bars"),
+    MIRROR_WAVE("Mirror Wave"),
+    RACK_VU("Rack VU"),
+    WAVE_RIBBON("Wave Ribbon")
+}
+
+enum class MusicalNote(val label: String, val semitone: Int) {
+    C("C", 0),
+    CS("C#", 1),
+    D("D", 2),
+    DS("D#", 3),
+    E("E", 4),
+    F("F", 5),
+    FS("F#", 6),
+    G("G", 7),
+    GS("G#", 8),
+    A("A", 9),
+    AS("A#", 10),
+    B("B", 11)
+}
+
+enum class VocalScale(val label: String, val intervals: List<Int>) {
+    CHROMATIC("Chromatic", listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)),
+    MAJOR("Major", listOf(0, 2, 4, 5, 7, 9, 11)),
+    MINOR("Natural Minor", listOf(0, 2, 3, 5, 7, 8, 10)),
+    PENTATONIC("Pentatonic", listOf(0, 2, 4, 7, 9)),
+    DORIAN("Dorian / Raga", listOf(0, 2, 3, 5, 7, 9, 10))
+}
+
+data class VocalAutotuneConfig(
+    val enabled: Boolean = false,
+    val presetName: String = "Studio Natural",
+    val keyNote: MusicalNote = MusicalNote.C,
+    val scale: VocalScale = VocalScale.MAJOR,
+    val retuneSpeedMs: Float = 22f,
+    val humanizePercent: Float = 45f,
+    val flexTunePercent: Float = 35f,
+    val formantShiftSemitones: Float = 0f,
+    val deEsserDb: Float = 6.5f,
+    val vocalAirGainDb: Float = 2.5f
+)
+
 enum class SignalGeneratorMode(val label: String) {
     OFF("Off"),
     PINK_NOISE("Pink Noise"),

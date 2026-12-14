@@ -304,4 +304,73 @@ object DspMathEngine {
         appendLine("[HARMONIC_SATURATION]")
         appendLine("Enabled=${saturation.enabled} Mode=${saturation.mode.name} Drive=${saturation.drivePercent}% Even=${saturation.evenHarmonicMix}% Odd=${saturation.oddHarmonicMix}%")
     }
+
+    /**
+     * Autocorrelation fundamental frequency detector for 75Hz-750Hz vocal range.
+     */
+    fun estimateVocalPitchHz(pcmSamples: ShortArray, sampleRateHz: Int): Float {
+        if (pcmSamples.size < 512) return 0f
+        var rmsSum = 0.0
+        val count = minOf(pcmSamples.size, 1024)
+        for (i in 0 until count) {
+            val s = pcmSamples[i] / 32768.0
+            rmsSum += s * s
+        }
+        val rms = sqrt(rmsSum / count)
+        if (rms < 0.015) return 0f
+
+        val minLag = (sampleRateHz / 750).coerceAtLeast(16)
+        val maxLag = (sampleRateHz / 75).coerceAtMost(count / 2)
+        var bestLag = 0
+        var bestCorr = 0.0
+        for (lag in minLag..maxLag) {
+            var corr = 0.0
+            for (i in 0 until (count - lag)) {
+                corr += (pcmSamples[i] / 32768.0) * (pcmSamples[i + lag] / 32768.0)
+            }
+            if (corr > bestCorr) {
+                bestCorr = corr
+                bestLag = lag
+            }
+        }
+        return if (bestLag > 0) (sampleRateHz.toFloat() / bestLag).coerceIn(75f, 750f) else 0f
+    }
+
+    /**
+     * Quantizes an incoming pitch frequency to the nearest allowed musical note in [scale] anchored at [key].
+     */
+    fun quantizePitchToScale(
+        freqHz: Float,
+        key: com.example.model.MusicalNote,
+        scale: com.example.model.VocalScale,
+        flexTunePercent: Float
+    ): Pair<Float, String> {
+        if (freqHz <= 20f) return 0f to "--"
+        val midiFloat = 69.0 + 12.0 * (ln(freqHz / 440.0) / ln(2.0))
+        val nearestInt = kotlin.math.round(midiFloat).toInt()
+
+        var bestMidi = nearestInt
+        var minSemitoneDist = 999.0
+        for (candidate in (nearestInt - 6)..(nearestInt + 6)) {
+            val relSemitone = ((candidate % 12) + 12 - key.semitone) % 12
+            if (relSemitone in scale.intervals) {
+                val dist = abs(midiFloat - candidate)
+                if (dist < minSemitoneDist) {
+                    minSemitoneDist = dist
+                    bestMidi = candidate
+                }
+            }
+        }
+
+        val correctionStrength = (1f - (flexTunePercent / 180f)).coerceIn(0.35f, 1.0f)
+        val targetMidi = midiFloat + (bestMidi - midiFloat) * correctionStrength
+        val outHz = (440.0 * 2.0.pow((targetMidi - 69.0) / 12.0)).toFloat()
+
+        val noteNames = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        val noteName = noteNames[((bestMidi % 12) + 12) % 12]
+        val octave = (bestMidi / 12) - 1
+        val centsOff = kotlin.math.round((midiFloat - bestMidi) * 100.0).toInt()
+        val centsSign = if (centsOff >= 0) "+$centsOff" else "$centsOff"
+        return outHz to "$noteName$octave ($centsSign c)"
+    }
 }

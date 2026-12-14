@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,18 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,8 +40,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -59,13 +57,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.audio.DspMathEngine
+import com.example.audio.LiveMicTelemetry
+import com.example.audio.MediaPlayerState
 import com.example.data.EngineSettings
 import com.example.model.CalibrationPreset
 import com.example.model.SaturationMode
 import com.example.ui.auth.OptionalCloudSyncCard
 import com.example.ui.components.HarmonicOvertoneCanvas
+import com.example.ui.components.ProFaderBar
+import com.example.ui.components.ProRotaryKnob
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryPill
+import com.example.ui.components.VocalAutotuneStudioCard
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonLime
@@ -82,6 +85,8 @@ fun MasteringVaultScreen(
     engineSettings: EngineSettings,
     cacheUsedBytes: Long,
     measuredLatencyMs: Float,
+    mediaState: MediaPlayerState,
+    micTelemetry: LiveMicTelemetry,
     userEmail: String?,
     viewModel: ApexTuneViewModel,
     onExportBackup: () -> Unit,
@@ -95,6 +100,11 @@ fun MasteringVaultScreen(
 
     val harmonics = remember(workbench.saturation) {
         DspMathEngine.computeHarmonicProfile(workbench.saturation)
+    }
+    val liveVocalPitchHz = if (micTelemetry.isListening && micTelemetry.vocalPitchHz > 40f) {
+        micTelemetry.vocalPitchHz
+    } else {
+        mediaState.simulatedVocalHz
     }
 
     if (showSaveDialog) {
@@ -151,7 +161,17 @@ fun MasteringVaultScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. 4-Band Multi-Band Compressor
+        // 1. Vocal Autotune Pro Tools Workstation
+        item {
+            VocalAutotuneStudioCard(
+                config = workbench.vocalAutotune,
+                livePitchHz = liveVocalPitchHz,
+                onUpdateConfig = { viewModel.updateVocalAutotune(it) },
+                onApplyPreset = { viewModel.applyVocalAutotunePreset(it) }
+            )
+        }
+
+        // 2. 4-Band Multi-Band Compressor with Animated Fader Bars
         item {
             StudioCard(accentColor = NeonCyan.copy(alpha = 0.4f)) {
                 Text("4-Band Multi-Band Compressor", style = MaterialTheme.typography.titleMedium)
@@ -162,13 +182,18 @@ fun MasteringVaultScreen(
                 )
 
                 workbench.compressorBands.forEach { band ->
+                    val animGr by animateFloatAsState(
+                        targetValue = (band.gainReductionDb / 14f).coerceIn(0f, 1f),
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                        label = "comp_gr_${band.index}"
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.background)
                             .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -200,41 +225,36 @@ fun MasteringVaultScreen(
                         }
 
                         LinearProgressIndicator(
-                            progress = { (band.gainReductionDb / 14f).coerceIn(0f, 1f) },
+                            progress = { animGr },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(5.dp)
+                                .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
                             color = if (band.gainReductionDb > 6f) NeonMagenta else NeonAmber
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Threshold", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = band.thresholdDb,
-                                    onValueChange = { v -> viewModel.updateCompressorBand(band.index) { it.copy(thresholdDb = v) } },
-                                    valueRange = -36f..-2f
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Ratio", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = band.ratio,
-                                    onValueChange = { v -> viewModel.updateCompressorBand(band.index) { it.copy(ratio = v) } },
-                                    valueRange = 1.0f..12.0f
-                                )
-                            }
-                        }
+                        ProFaderBar(
+                            label = "Threshold",
+                            valueText = "${band.thresholdDb.toInt()} dB",
+                            value = band.thresholdDb,
+                            valueRange = -36f..-2f,
+                            onValueChange = { v -> viewModel.updateCompressorBand(band.index) { it.copy(thresholdDb = v) } },
+                            accentColor = NeonCyan
+                        )
+                        ProFaderBar(
+                            label = "Ratio",
+                            valueText = "${"%.1f".format(band.ratio)}:1",
+                            value = band.ratio,
+                            valueRange = 1.0f..12.0f,
+                            onValueChange = { v -> viewModel.updateCompressorBand(band.index) { it.copy(ratio = v) } },
+                            accentColor = NeonLime
+                        )
                     }
                 }
             }
         }
 
-        // 2. Harmonic Saturation & True-Peak Limiter
+        // 3. Harmonic Saturation & True-Peak Limiter (Rotary Knobs + Animated Harmonic Bars)
         item {
             StudioCard(accentColor = NeonMagenta.copy(alpha = 0.45f)) {
                 Row(
@@ -242,7 +262,7 @@ fun MasteringVaultScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Harmonic Saturation & Exciter", style = MaterialTheme.typography.titleMedium)
                         Text(workbench.saturation.mode.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -282,60 +302,65 @@ fun MasteringVaultScreen(
                     HarmonicOvertoneCanvas(harmonics = harmonics)
                 }
 
-                Column {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("Saturation Drive", style = MaterialTheme.typography.bodySmall)
-                        Text("${workbench.saturation.drivePercent.toInt()}%", style = MaterialTheme.typography.labelMedium, color = NeonMagenta)
-                    }
-                    Slider(
+                // Rotary Knob Cluster for Saturation & Limiter Mastering
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    ProRotaryKnob(
+                        label = "Drive",
                         value = workbench.saturation.drivePercent,
-                        onValueChange = { v -> viewModel.updateSaturation { it.copy(drivePercent = v) } },
                         valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(thumbColor = NeonMagenta, activeTrackColor = NeonMagenta)
+                        formattedValue = "${workbench.saturation.drivePercent.toInt()}%",
+                        onValueChange = { v -> viewModel.updateSaturation { it.copy(drivePercent = v) } },
+                        accentColor = NeonMagenta,
+                        defaultValue = 24f
+                    )
+                    ProRotaryKnob(
+                        label = "Even Mix",
+                        value = workbench.saturation.evenHarmonicMix,
+                        valueRange = 0f..100f,
+                        formattedValue = "${workbench.saturation.evenHarmonicMix.toInt()}%",
+                        onValueChange = { v -> viewModel.updateSaturation { it.copy(evenHarmonicMix = v) } },
+                        accentColor = NeonAmber,
+                        defaultValue = 62f
+                    )
+                    ProRotaryKnob(
+                        label = "Ceiling",
+                        value = workbench.limiter.ceilingDb,
+                        valueRange = -3.0f..-0.1f,
+                        formattedValue = "${"%.1f".format(workbench.limiter.ceilingDb)}dB",
+                        onValueChange = { v -> viewModel.updateLimiter { it.copy(ceilingDb = v) } },
+                        accentColor = NeonCyan,
+                        defaultValue = -0.3f
                     )
                 }
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Even Harmonics (${workbench.saturation.evenHarmonicMix.toInt()}%)", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = workbench.saturation.evenHarmonicMix,
-                            onValueChange = { v -> viewModel.updateSaturation { it.copy(evenHarmonicMix = v) } },
-                            valueRange = 0f..100f
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("Odd Harmonics (${workbench.saturation.oddHarmonicMix.toInt()}%)", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = workbench.saturation.oddHarmonicMix,
-                            onValueChange = { v -> viewModel.updateSaturation { it.copy(oddHarmonicMix = v) } },
-                            valueRange = 0f..100f
-                        )
-                    }
-                }
+                ProFaderBar(
+                    label = "Odd Harmonics",
+                    valueText = "${workbench.saturation.oddHarmonicMix.toInt()}%",
+                    value = workbench.saturation.oddHarmonicMix,
+                    valueRange = 0f..100f,
+                    onValueChange = { v -> viewModel.updateSaturation { it.copy(oddHarmonicMix = v) } },
+                    accentColor = NeonMagenta
+                )
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("True-Peak Limiter (${"%.1f".format(workbench.limiter.ceilingDb)} dBTP)", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = workbench.limiter.ceilingDb,
-                            onValueChange = { v -> viewModel.updateLimiter { it.copy(ceilingDb = v) } },
-                            valueRange = -3.0f..-0.1f
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("M-S Stereo Width (${workbench.limiter.stereoWidthPercent.toInt()}%)", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = workbench.limiter.stereoWidthPercent,
-                            onValueChange = { v -> viewModel.updateLimiter { it.copy(stereoWidthPercent = v) } },
-                            valueRange = 75f..145f
-                        )
-                    }
-                }
+                ProFaderBar(
+                    label = "M-S Stereo Width",
+                    valueText = "${workbench.limiter.stereoWidthPercent.toInt()}%",
+                    value = workbench.limiter.stereoWidthPercent,
+                    valueRange = 75f..145f,
+                    onValueChange = { v -> viewModel.updateLimiter { it.copy(stereoWidthPercent = v) } },
+                    accentColor = NeonLime
+                )
             }
         }
 
-        // 3. Genre Profiles, Saved Cloud Presets & Export/Restore Backup
+        // 4. Genre Profiles, Saved Cloud Presets & Export/Restore Backup
         item {
             StudioCard {
                 Row(
@@ -343,7 +368,7 @@ fun MasteringVaultScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Genre Profiles & Cloud Vault", style = MaterialTheme.typography.titleMedium)
+                    Text("Genre Profiles & Vault", style = MaterialTheme.typography.titleMedium)
                     Button(
                         onClick = { showSaveDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color(0xFF001C20)),
@@ -401,12 +426,12 @@ fun MasteringVaultScreen(
                 }
 
                 when (presetsState) {
-                    is CloudUiState.Loading -> Text("Syncing cloud presets...", style = MaterialTheme.typography.bodySmall)
+                    is CloudUiState.Loading -> Text("Syncing presets...", style = MaterialTheme.typography.bodySmall)
                     is CloudUiState.Error -> Text(presetsState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     is CloudUiState.Success -> {
                         if (presetsState.data.isEmpty()) {
                             Text(
-                                "No saved presets yet. Tune EQ/Time Alignment and tap Save to store in cloud.",
+                                "No saved presets yet. Tune EQ/Time Alignment and tap Save to store.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -448,7 +473,7 @@ fun MasteringVaultScreen(
             }
         }
 
-        // 4. Low-Latency Engine & 500 MB Cache Memory Manager
+        // 5. Low-Latency Engine & 500 MB Cache Memory Manager
         item {
             val usedMb = cacheUsedBytes / (1024f * 1024f)
             StudioCard {
@@ -459,13 +484,12 @@ fun MasteringVaultScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Memory, contentDescription = null, tint = NeonViolet)
-                        Text("Low-Latency Engine & Cache Memory", style = MaterialTheme.typography.titleMedium)
+                        Text("Low-Latency Engine & Cache", style = MaterialTheme.typography.titleMedium)
                     }
                     TelemetryPill("LATENCY", "${measuredLatencyMs}ms", NeonLime)
                 }
 
-                // Buffer Size Selection
-                Text("DSP AUDIO BUFFER (LOW LATENCY)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("DSP AUDIO BUFFER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(64, 128, 256, 512).forEach { frames ->
                         FilterChip(
@@ -476,7 +500,6 @@ fun MasteringVaultScreen(
                     }
                 }
 
-                // Sample Rate Selection
                 Text("MASTER SAMPLE RATE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(44100, 48000, 96000).forEach { sr ->
@@ -488,31 +511,14 @@ fun MasteringVaultScreen(
                     }
                 }
 
-                // 500 MB Sweep & Impulse Cache Manager
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("Impulse & Sweep Cache Quota", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "${"%.2f".format(usedMb)} MB / ${engineSettings.cacheBudgetMb} MB",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NeonViolet
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { (usedMb / engineSettings.cacheBudgetMb.coerceAtLeast(1)).coerceIn(0.01f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = NeonViolet
-                    )
-                    Slider(
-                        value = engineSettings.cacheBudgetMb.toFloat(),
-                        onValueChange = { viewModel.setCacheBudgetMb(it.toInt()) },
-                        valueRange = 50f..500f,
-                        steps = 8
-                    )
-                }
+                ProFaderBar(
+                    label = "Impulse & Sweep Cache Quota (${"%.2f".format(usedMb)} MB used)",
+                    valueText = "${engineSettings.cacheBudgetMb} MB",
+                    value = engineSettings.cacheBudgetMb.toFloat(),
+                    valueRange = 50f..500f,
+                    onValueChange = { viewModel.setCacheBudgetMb(it.toInt()) },
+                    accentColor = NeonViolet
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

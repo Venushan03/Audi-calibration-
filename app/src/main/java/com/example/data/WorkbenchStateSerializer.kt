@@ -1,0 +1,230 @@
+package com.example.data
+
+import com.example.model.ChannelCalibration
+import com.example.model.CrossoverSlope
+import com.example.model.EqBand
+import com.example.model.FilterType
+import com.example.model.HarmonicSaturationConfig
+import com.example.model.LimiterConfig
+import com.example.model.MusicalNote
+import com.example.model.SaturationMode
+import com.example.model.SpeakerChannel
+import com.example.model.TargetCurveType
+import com.example.model.VisualizerBarStyle
+import com.example.model.VocalAutotuneConfig
+import com.example.model.VocalScale
+import com.example.model.computeTargetCurve
+import com.example.model.default10BandEq
+import com.example.model.defaultChannels
+import com.example.model.defaultMultibandCompressor
+import com.example.viewmodel.DspWorkbenchState
+import com.example.viewmodel.SweetSpotMode
+import java.io.StringReader
+import java.io.StringWriter
+import java.util.Properties
+
+object WorkbenchStateSerializer {
+
+    fun toJson(state: DspWorkbenchState): String {
+        val props = Properties()
+        props.setProperty("dspMasterEnabled", state.dspMasterEnabled.toString())
+        props.setProperty("hasCompletedSpeakerScan", state.hasCompletedSpeakerScan.toString())
+        props.setProperty("visualizerStyle", state.visualizerStyle.name)
+        props.setProperty("selectedChannel", state.selectedChannel.name)
+        props.setProperty("targetCurve", state.targetCurve.name)
+        props.setProperty("sweetSpot", state.sweetSpot.name)
+        props.setProperty("masterGainDb", state.masterGainDb.toString())
+        props.setProperty("activeGenre", state.activeGenre)
+        props.setProperty("vehicleName", state.vehicleName)
+
+        state.channels.forEach { ch ->
+            val p = "ch.${ch.channel.name}"
+            props.setProperty("$p.detected", ch.detected.toString())
+            props.setProperty("$p.resonantHz", ch.resonantHz.toString())
+            props.setProperty("$p.distanceCm", ch.distanceCm.toString())
+            props.setProperty("$p.delayMs", ch.delayMs.toString())
+            props.setProperty("$p.gainDb", ch.gainDb.toString())
+            props.setProperty("$p.hpfHz", ch.hpfHz.toString())
+            props.setProperty("$p.lpfHz", ch.lpfHz.toString())
+            props.setProperty("$p.slope", ch.slope.name)
+            props.setProperty("$p.phaseInverted", ch.phaseInverted.toString())
+            props.setProperty("$p.muted", ch.muted.toString())
+            props.setProperty("$p.solo", ch.solo.toString())
+            ch.eqBands.forEach { b ->
+                val bp = "$p.eq.${b.index}"
+                props.setProperty(bp, "${b.gainDb}|${b.qFactor}|${b.filterType.name}|${b.enabled}")
+            }
+        }
+
+        state.compressorBands.forEach { c ->
+            val cp = "comp.${c.index}"
+            props.setProperty(cp, "${c.thresholdDb}|${c.ratio}|${c.attackMs}|${c.releaseMs}|${c.makeupDb}|${c.bypassed}")
+        }
+
+        props.setProperty("sat.enabled", state.saturation.enabled.toString())
+        props.setProperty("sat.mode", state.saturation.mode.name)
+        props.setProperty("sat.drivePercent", state.saturation.drivePercent.toString())
+        props.setProperty("sat.evenHarmonicMix", state.saturation.evenHarmonicMix.toString())
+        props.setProperty("sat.oddHarmonicMix", state.saturation.oddHarmonicMix.toString())
+        props.setProperty("sat.subHarmonicBoostDb", state.saturation.subHarmonicBoostDb.toString())
+        props.setProperty("sat.wetDryPercent", state.saturation.wetDryPercent.toString())
+
+        props.setProperty("lim.enabled", state.limiter.enabled.toString())
+        props.setProperty("lim.ceilingDb", state.limiter.ceilingDb.toString())
+        props.setProperty("lim.lookaheadMs", state.limiter.lookaheadMs.toString())
+        props.setProperty("lim.stereoWidthPercent", state.limiter.stereoWidthPercent.toString())
+
+        props.setProperty("voc.enabled", state.vocalAutotune.enabled.toString())
+        props.setProperty("voc.presetName", state.vocalAutotune.presetName)
+        props.setProperty("voc.keyNote", state.vocalAutotune.keyNote.name)
+        props.setProperty("voc.scale", state.vocalAutotune.scale.name)
+        props.setProperty("voc.retuneSpeedMs", state.vocalAutotune.retuneSpeedMs.toString())
+        props.setProperty("voc.humanizePercent", state.vocalAutotune.humanizePercent.toString())
+        props.setProperty("voc.flexTunePercent", state.vocalAutotune.flexTunePercent.toString())
+        props.setProperty("voc.formantShiftSemitones", state.vocalAutotune.formantShiftSemitones.toString())
+        props.setProperty("voc.deEsserDb", state.vocalAutotune.deEsserDb.toString())
+        props.setProperty("voc.vocalAirGainDb", state.vocalAutotune.vocalAirGainDb.toString())
+
+        val writer = StringWriter()
+        props.store(writer, "ApexTuneWorkbench")
+        return writer.toString()
+    }
+
+    fun applyFromJson(base: DspWorkbenchState, rawSnapshot: String): DspWorkbenchState {
+        val props = Properties()
+        props.load(StringReader(rawSnapshot))
+
+        val dspMasterEnabled = props.getProperty("dspMasterEnabled")?.toBooleanStrictOrNull() ?: base.dspMasterEnabled
+        val hasCompletedScan = props.getProperty("hasCompletedSpeakerScan")?.toBooleanStrictOrNull() ?: base.hasCompletedSpeakerScan
+        val visualizerStyle = VisualizerBarStyle.entries.firstOrNull {
+            it.name == props.getProperty("visualizerStyle")
+        } ?: base.visualizerStyle
+        val selectedChannel = SpeakerChannel.entries.firstOrNull {
+            it.name == props.getProperty("selectedChannel")
+        } ?: base.selectedChannel
+        val targetCurve = TargetCurveType.entries.firstOrNull {
+            it.name == props.getProperty("targetCurve")
+        } ?: base.targetCurve
+        val sweetSpot = SweetSpotMode.entries.firstOrNull {
+            it.name == props.getProperty("sweetSpot")
+        } ?: base.sweetSpot
+        val masterGainDb = props.getProperty("masterGainDb")?.toFloatOrNull() ?: base.masterGainDb
+        val activeGenre = props.getProperty("activeGenre") ?: base.activeGenre
+        val vehicleName = props.getProperty("vehicleName") ?: base.vehicleName
+
+        val chDefaults = defaultChannels().associateBy { it.channel }
+        val restoredChannels = SpeakerChannel.entries.map { spk ->
+            val defCh = chDefaults.getValue(spk)
+            val p = "ch.${spk.name}"
+            if (props.getProperty("$p.detected") == null) {
+                defCh
+            } else {
+                val eqDefaults = default10BandEq()
+                val bands = (0 until 10).map { bIdx ->
+                    val bDef = eqDefaults[bIdx]
+                    val raw = props.getProperty("$p.eq.$bIdx")
+                    val parts = raw?.split("|")
+                    if (parts != null && parts.size == 4) {
+                        EqBand(
+                            index = bIdx,
+                            freqHz = bDef.freqHz,
+                            gainDb = (parts[0].toFloatOrNull() ?: 0f).coerceIn(-12f, 12f),
+                            qFactor = (parts[1].toFloatOrNull() ?: bDef.qFactor).coerceIn(0.4f, 8f),
+                            filterType = FilterType.entries.firstOrNull { it.name == parts[2] } ?: bDef.filterType,
+                            enabled = parts[3].toBooleanStrictOrNull() ?: true
+                        )
+                    } else bDef
+                }
+                ChannelCalibration(
+                    channel = spk,
+                    detected = props.getProperty("$p.detected")?.toBooleanStrictOrNull() ?: defCh.detected,
+                    resonantHz = props.getProperty("$p.resonantHz")?.toFloatOrNull() ?: defCh.resonantHz,
+                    distanceCm = (props.getProperty("$p.distanceCm")?.toFloatOrNull() ?: defCh.distanceCm).coerceIn(30f, 350f),
+                    delayMs = (props.getProperty("$p.delayMs")?.toFloatOrNull() ?: defCh.delayMs).coerceIn(0f, 20f),
+                    gainDb = (props.getProperty("$p.gainDb")?.toFloatOrNull() ?: 0f).coerceIn(-18f, 12f),
+                    hpfHz = (props.getProperty("$p.hpfHz")?.toFloatOrNull() ?: defCh.hpfHz).coerceIn(20f, 500f),
+                    lpfHz = (props.getProperty("$p.lpfHz")?.toFloatOrNull() ?: defCh.lpfHz).coerceIn(45f, 20000f),
+                    slope = CrossoverSlope.entries.firstOrNull { it.name == props.getProperty("$p.slope") } ?: defCh.slope,
+                    phaseInverted = props.getProperty("$p.phaseInverted")?.toBooleanStrictOrNull() ?: false,
+                    muted = props.getProperty("$p.muted")?.toBooleanStrictOrNull() ?: false,
+                    solo = props.getProperty("$p.solo")?.toBooleanStrictOrNull() ?: false,
+                    eqBands = bands
+                )
+            }
+        }
+
+        val compDefaults = defaultMultibandCompressor()
+        val restoredComp = compDefaults.map { defBand ->
+            val raw = props.getProperty("comp.${defBand.index}")
+            val parts = raw?.split("|")
+            if (parts != null && parts.size == 6) {
+                defBand.copy(
+                    thresholdDb = parts[0].toFloatOrNull() ?: defBand.thresholdDb,
+                    ratio = parts[1].toFloatOrNull() ?: defBand.ratio,
+                    attackMs = parts[2].toFloatOrNull() ?: defBand.attackMs,
+                    releaseMs = parts[3].toFloatOrNull() ?: defBand.releaseMs,
+                    makeupDb = parts[4].toFloatOrNull() ?: defBand.makeupDb,
+                    bypassed = parts[5].toBooleanStrictOrNull() ?: false
+                )
+            } else defBand
+        }
+
+        val restoredSat = if (props.getProperty("sat.enabled") != null) {
+            HarmonicSaturationConfig(
+                enabled = props.getProperty("sat.enabled")?.toBooleanStrictOrNull() ?: true,
+                mode = SaturationMode.entries.firstOrNull { it.name == props.getProperty("sat.mode") } ?: SaturationMode.TAPE_WARMTH,
+                drivePercent = props.getProperty("sat.drivePercent")?.toFloatOrNull() ?: 24f,
+                evenHarmonicMix = props.getProperty("sat.evenHarmonicMix")?.toFloatOrNull() ?: 62f,
+                oddHarmonicMix = props.getProperty("sat.oddHarmonicMix")?.toFloatOrNull() ?: 38f,
+                subHarmonicBoostDb = props.getProperty("sat.subHarmonicBoostDb")?.toFloatOrNull() ?: 2.0f,
+                wetDryPercent = props.getProperty("sat.wetDryPercent")?.toFloatOrNull() ?: 45f
+            )
+        } else base.saturation
+
+        val restoredLim = if (props.getProperty("lim.enabled") != null) {
+            LimiterConfig(
+                enabled = props.getProperty("lim.enabled")?.toBooleanStrictOrNull() ?: true,
+                ceilingDb = props.getProperty("lim.ceilingDb")?.toFloatOrNull() ?: -0.3f,
+                lookaheadMs = props.getProperty("lim.lookaheadMs")?.toFloatOrNull() ?: 3.5f,
+                stereoWidthPercent = props.getProperty("lim.stereoWidthPercent")?.toFloatOrNull() ?: 108f
+            )
+        } else base.limiter
+
+        val restoredVocal = if (props.getProperty("voc.enabled") != null) {
+            VocalAutotuneConfig(
+                enabled = props.getProperty("voc.enabled")?.toBooleanStrictOrNull() ?: false,
+                presetName = props.getProperty("voc.presetName") ?: "Studio Natural",
+                keyNote = MusicalNote.entries.firstOrNull { it.name == props.getProperty("voc.keyNote") } ?: MusicalNote.C,
+                scale = VocalScale.entries.firstOrNull { it.name == props.getProperty("voc.scale") } ?: VocalScale.MAJOR,
+                retuneSpeedMs = props.getProperty("voc.retuneSpeedMs")?.toFloatOrNull() ?: 22f,
+                humanizePercent = props.getProperty("voc.humanizePercent")?.toFloatOrNull() ?: 45f,
+                flexTunePercent = props.getProperty("voc.flexTunePercent")?.toFloatOrNull() ?: 35f,
+                formantShiftSemitones = props.getProperty("voc.formantShiftSemitones")?.toFloatOrNull() ?: 0f,
+                deEsserDb = props.getProperty("voc.deEsserDb")?.toFloatOrNull() ?: 6.5f,
+                vocalAirGainDb = props.getProperty("voc.vocalAirGainDb")?.toFloatOrNull() ?: 2.5f
+            )
+        } else base.vocalAutotune
+
+        return base.copy(
+            dspMasterEnabled = dspMasterEnabled,
+            hasCompletedSpeakerScan = hasCompletedScan,
+            visualizerStyle = visualizerStyle,
+            selectedChannel = selectedChannel,
+            channels = restoredChannels,
+            targetCurve = targetCurve,
+            sweetSpot = sweetSpot,
+            masterGainDb = masterGainDb,
+            activeGenre = activeGenre,
+            vehicleName = vehicleName,
+            compressorBands = restoredComp,
+            saturation = restoredSat,
+            limiter = restoredLim,
+            vocalAutotune = restoredVocal,
+            measurement = base.measurement.copy(
+                targetDb = computeTargetCurve(targetCurve),
+                detectedSpeakers = restoredChannels.count { it.detected },
+                subwooferDetected = restoredChannels.any { it.channel == SpeakerChannel.SUBWOOFER && it.detected }
+            )
+        )
+    }
+}

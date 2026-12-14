@@ -2,9 +2,12 @@ package com.example.ui.components
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -469,17 +472,25 @@ fun HarmonicOvertoneCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val labels = listOf("1st (F0)", "2nd Even", "3rd Odd", "4th Even", "5th Odd")
+    val animLevels = harmonics.mapIndexed { idx, target ->
+        animateFloatAsState(
+            targetValue = target.coerceIn(0.02f, 1f),
+            animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+            label = "harm_bar_$idx"
+        ).value
+    }
+
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
         if (w < 64f || h < 64f) return@Canvas
-        val slotW = w / harmonics.size.coerceAtLeast(1)
+        val slotW = w / animLevels.size.coerceAtLeast(1)
         val barW = slotW * 0.48f
         val topPad = 14f
         val botPad = 24f
         val plotH = (h - topPad - botPad).coerceAtLeast(10f)
 
-        harmonics.forEachIndexed { idx, level ->
+        animLevels.forEachIndexed { idx, level ->
             val x = idx * slotW + (slotW - barW) / 2f
             val barH = level.coerceIn(0.02f, 1f) * plotH
             val y = topPad + plotH - barH

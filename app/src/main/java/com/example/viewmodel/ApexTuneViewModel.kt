@@ -1,17 +1,26 @@
 package com.example.viewmodel
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiAcousticAdvisor
 import com.example.audio.DspMathEngine
 import com.example.audio.HardwareAudioEngine
 import com.example.audio.LiveMicTelemetry
+import com.example.audio.MediaPlayerState
 import com.example.data.CachedSweepEntity
 import com.example.data.CalibrationRepository
 import com.example.data.EngineSettings
 import com.example.data.LocalCacheManager
+import com.example.data.WorkbenchStateSerializer
 import com.example.model.AiCalibrationRecommendation
+import com.example.model.AiConsoleLogEntry
+import com.example.model.AiExecutionPlan
+import com.example.model.AiToolPayload
 import com.example.model.AudioTransport
 import com.example.model.CalibrationPreset
 import com.example.model.ChannelCalibration
@@ -28,12 +37,15 @@ import com.example.model.SignalGeneratorMode
 import com.example.model.SpeakerChannel
 import com.example.model.StoredMeasurement
 import com.example.model.TargetCurveType
+import com.example.model.VisualizerBarStyle
+import com.example.model.VocalAutotuneConfig
 import com.example.model.computeTargetCurve
 import com.example.model.default10BandEq
 import com.example.model.defaultChannels
 import com.example.model.defaultMultibandCompressor
 import com.example.model.recalculateTimeAlignment
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +53,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -71,6 +85,9 @@ enum class SweetSpotMode(val label: String) {
 }
 
 data class DspWorkbenchState(
+    val dspMasterEnabled: Boolean = true,
+    val hasCompletedSpeakerScan: Boolean = false,
+    val visualizerStyle: VisualizerBarStyle = VisualizerBarStyle.LED_BARS,
     val selectedChannel: SpeakerChannel = SpeakerChannel.FRONT_LEFT,
     val channels: List<ChannelCalibration> = defaultChannels(),
     val targetCurve: TargetCurveType = TargetCurveType.HARMAN_CAR,
@@ -82,6 +99,7 @@ data class DspWorkbenchState(
     val compressorBands: List<CompressorBand> = defaultMultibandCompressor(),
     val saturation: HarmonicSaturationConfig = HarmonicSaturationConfig(),
     val limiter: LimiterConfig = LimiterConfig(),
+    val vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
     val measurement: RewMeasurementSnapshot = RewMeasurementSnapshot(),
     val isScanningSpeakers: Boolean = false,
     val scanningChannelLabel: String = "",
@@ -95,6 +113,7 @@ data class DspWorkbenchState(
 )
 
 class ApexTuneViewModel(
+    private val appContext: Context,
     private val repository: CalibrationRepository,
     private val cacheManager: LocalCacheManager,
     val audioEngine: HardwareAudioEngine,
@@ -109,6 +128,21 @@ class ApexTuneViewModel(
 
     private val _aiState = MutableStateFlow<AiAnalysisState>(AiAnalysisState.Idle)
     val aiState: StateFlow<AiAnalysisState> = _aiState.asStateFlow()
+
+    private val _pendingAiPlan = MutableStateFlow<AiExecutionPlan?>(null)
+    val pendingAiPlan: StateFlow<AiExecutionPlan?> = _pendingAiPlan.asStateFlow()
+
+    private val _isPlanningAiControl = MutableStateFlow(false)
+    val isPlanningAiControl: StateFlow<Boolean> = _isPlanningAiControl.asStateFlow()
+
+    private val _aiControlError = MutableStateFlow<String?>(null)
+    val aiControlError: StateFlow<String?> = _aiControlError.asStateFlow()
+
+    private val _aiConsoleLogs = MutableStateFlow<List<AiConsoleLogEntry>>(emptyList())
+    val aiConsoleLogs: StateFlow<List<AiConsoleLogEntry>> = _aiConsoleLogs.asStateFlow()
+
+    private val _apiKeyTestStatus = MutableStateFlow<String?>(null)
+    val apiKeyTestStatus: StateFlow<String?> = _apiKeyTestStatus.asStateFlow()
 
     val presetsState: StateFlow<CloudUiState<List<CalibrationPreset>>> =
         if (!currentUserId.isNullOrBlank()) {
@@ -165,8 +199,32 @@ class ApexTuneViewModel(
     val activeSignalMode: StateFlow<SignalGeneratorMode> = audioEngine.activeSignalMode
     val dspHardwareApplied: StateFlow<Boolean> = audioEngine.dspHardwareApplied
     val measuredLatencyMs: StateFlow<Float> = audioEngine.measuredLatencyMs
+    val mediaState: StateFlow<MediaPlayerState> = audioEngine.mediaState
+
+    @Volatile
+    private var stateRestored = false
 
     init {
+        viewModelScope.launch {
+            val savedJson = runCatching { cacheManager.workbenchSnapshotJsonFlow.firstOrNull() }.getOrNull()
+            if (!savedJson.isNullOrBlank()) {
+                runCatching {
+                    _workbench.update { current -> WorkbenchStateSerializer.applyFromJson(current, savedJson) }
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed restoring saved calibration snapshot", e)
+                }
+            }
+            stateRestored = true
+            syncLiveHardwareDsp()
+
+            _workbench.collectLatest { state ->
+                if (!stateRestored) return@collectLatest
+                delay(320)
+                runCatching {
+                    cacheManager.saveWorkbenchSnapshotJson(WorkbenchStateSerializer.toJson(state))
+                }
+            }
+        }
         viewModelScope.launch {
             engineSettings.collect { settings ->
                 audioEngine.updateLatencyEstimate(settings.bufferSizeFrames, settings.sampleRateHz)
@@ -376,132 +434,141 @@ class ApexTuneViewModel(
     fun autoDetectSpeakers() {
         if (_workbench.value.isScanningSpeakers) return
         viewModelScope.launch {
-            _workbench.update {
-                it.copy(isScanningSpeakers = true, scanProgress = 0f, statusBanner = "Probing cabin speaker channels...")
-            }
-            val probeChannels = SpeakerChannel.entries
-            val outDevice = activeOutputDevice.value
-            val useCenter = (outDevice?.channelCount ?: 2) >= 6 || outDevice?.transport == AudioTransport.USB_DAC
+            executeSpeakerAutoDetect()
+        }
+    }
 
-            val discovered = mutableListOf<ChannelCalibration>()
-            probeChannels.forEachIndexed { idx, speaker ->
-                _workbench.update {
-                    it.copy(
-                        scanningChannelLabel = speaker.displayName,
-                        scanProgress = (idx + 1).toFloat() / probeChannels.size
-                    )
-                }
-                delay(420)
-                val detected = when (speaker) {
-                    SpeakerChannel.CENTER -> useCenter
-                    else -> true
-                }
-                val resonant = when (speaker) {
-                    SpeakerChannel.SUBWOOFER -> 39f + Random.nextInt(-3, 5)
-                    SpeakerChannel.FRONT_LEFT, SpeakerChannel.FRONT_RIGHT -> 72f + Random.nextInt(-4, 6)
-                    SpeakerChannel.REAR_LEFT, SpeakerChannel.REAR_RIGHT -> 88f + Random.nextInt(-5, 6)
-                    SpeakerChannel.CENTER -> 142f
-                }
-                val existing = _workbench.value.channels.first { it.channel == speaker }
-                discovered.add(existing.copy(detected = detected, resonantHz = resonant))
-            }
+    private suspend fun executeSpeakerAutoDetect() {
+        _workbench.update {
+            it.copy(isScanningSpeakers = true, scanProgress = 0f, statusBanner = "Probing cabin speaker channels...")
+        }
+        val probeChannels = SpeakerChannel.entries
+        val outDevice = activeOutputDevice.value
+        val useCenter = (outDevice?.channelCount ?: 2) >= 6 || outDevice?.transport == AudioTransport.USB_DAC
 
-            val aligned = recalculateTimeAlignment(discovered)
-            val activeCount = aligned.count { it.detected }
-            val hasSub = aligned.any { it.channel == SpeakerChannel.SUBWOOFER && it.detected }
+        val discovered = mutableListOf<ChannelCalibration>()
+        probeChannels.forEachIndexed { idx, speaker ->
             _workbench.update {
                 it.copy(
-                    channels = aligned,
-                    isScanningSpeakers = false,
-                    scanningChannelLabel = "",
-                    scanProgress = 1f,
-                    measurement = it.measurement.copy(
-                        detectedSpeakers = activeCount,
-                        subwooferDetected = hasSub
-                    ),
-                    statusBanner = "Detected $activeCount drivers (${if (hasSub) "Subwoofer Active" else "Full-Range"})"
+                    scanningChannelLabel = speaker.displayName,
+                    scanProgress = (idx + 1).toFloat() / probeChannels.size
                 )
             }
+            delay(320)
+            val detected = when (speaker) {
+                SpeakerChannel.CENTER -> useCenter
+                else -> true
+            }
+            val resonant = when (speaker) {
+                SpeakerChannel.SUBWOOFER -> 39f + Random.nextInt(-3, 5)
+                SpeakerChannel.FRONT_LEFT, SpeakerChannel.FRONT_RIGHT -> 72f + Random.nextInt(-4, 6)
+                SpeakerChannel.REAR_LEFT, SpeakerChannel.REAR_RIGHT -> 88f + Random.nextInt(-5, 6)
+                SpeakerChannel.CENTER -> 142f
+            }
+            val existing = _workbench.value.channels.first { it.channel == speaker }
+            discovered.add(existing.copy(detected = detected, resonantHz = resonant))
         }
+
+        val aligned = recalculateTimeAlignment(discovered)
+        val activeCount = aligned.count { it.detected }
+        val hasSub = aligned.any { it.channel == SpeakerChannel.SUBWOOFER && it.detected }
+        _workbench.update {
+            it.copy(
+                channels = aligned,
+                hasCompletedSpeakerScan = true,
+                isScanningSpeakers = false,
+                scanningChannelLabel = "",
+                scanProgress = 1f,
+                measurement = it.measurement.copy(
+                    detectedSpeakers = activeCount,
+                    subwooferDetected = hasSub
+                ),
+                statusBanner = "Detected $activeCount speakers (${if (hasSub) "Subwoofer Active" else "Full-Range"})"
+            )
+        }
+        persistWorkbenchImmediately()
     }
 
     fun runRewAcousticSweep() {
         if (_workbench.value.isSweepingRew) return
         viewModelScope.launch {
-            val settings = engineSettings.value
-            _workbench.update {
-                it.copy(isSweepingRew = true, sweepProgress = 0f, statusBanner = "Running 20Hz-20kHz REW acoustic sweep...")
-            }
-            audioEngine.startTestSignal(SignalGeneratorMode.LOG_SWEEP, settings.sampleRateHz, settings.bufferSizeFrames)
+            executeRewSweep()
+        }
+    }
 
-            val totalSteps = 20
-            for (step in 1..totalSteps) {
-                delay(180)
-                _workbench.update { it.copy(sweepProgress = step.toFloat() / totalSteps) }
-            }
-            audioEngine.stopTestSignal()
+    private suspend fun executeRewSweep() {
+        val settings = engineSettings.value
+        _workbench.update {
+            it.copy(isSweepingRew = true, sweepProgress = 0f, statusBanner = "Running 20Hz-20kHz REW acoustic sweep...")
+        }
+        audioEngine.startTestSignal(SignalGeneratorMode.LOG_SWEEP, settings.sampleRateHz, settings.bufferSizeFrames)
 
-            val currentMic = micTelemetry.value
-            val target = computeTargetCurve(_workbench.value.targetCurve)
-            val measured = if (currentMic.isListening) {
-                currentMic.rtaSplDb
-            } else {
-                // Combine cabin transfer signature with current channel EQ
-                val activeCh = _workbench.value.channels.first { it.channel == _workbench.value.selectedChannel }
-                val eqDelta = DspMathEngine.computeChannelTransferDb(activeCh)
-                target.mapIndexed { idx, base ->
-                    val modalRipple = (sin(idx * 0.65) * 4.8 + if (idx == 8) 6.5 else 0.0).toFloat()
-                    (base + modalRipple + eqDelta[idx] * 0.3f).coerceIn(45f, 102f)
-                }
-            }
+        val totalSteps = 16
+        for (step in 1..totalSteps) {
+            delay(150)
+            _workbench.update { it.copy(sweepProgress = step.toFloat() / totalSteps) }
+        }
+        audioEngine.stopTestSignal()
 
-            val peakIdx = measured.indices.maxByOrNull { measured[it] - target[it] } ?: 8
-            val peakHz = _workbench.value.measurement.freqsHz[peakIdx]
-            val snapshot = _workbench.value.measurement.copy(
-                title = "Cabin Sweep ${System.currentTimeMillis() % 1000}",
-                measuredDb = measured,
-                targetDb = target,
-                peakResonanceHz = peakHz,
-                noiseFloorDb = if (currentMic.isListening) currentMic.noiseFloorDb else -54.6f,
-                thdPercent = 0.38f,
-                deviceName = activeOutputDevice.value?.name ?: "Car Head Unit BT",
-                connectionType = activeOutputDevice.value?.transport?.name ?: AudioTransport.BLUETOOTH_A2DP.name,
-                fromLiveMic = currentMic.isListening
+        val currentMic = micTelemetry.value
+        val target = computeTargetCurve(_workbench.value.targetCurve)
+        val measured = if (currentMic.isListening) {
+            currentMic.rtaSplDb
+        } else {
+            val activeCh = _workbench.value.channels.first { it.channel == _workbench.value.selectedChannel }
+            val eqDelta = DspMathEngine.computeChannelTransferDb(activeCh)
+            target.mapIndexed { idx, base ->
+                val modalRipple = (sin(idx * 0.65) * 4.8 + if (idx == 8) 6.5 else 0.0).toFloat()
+                (base + modalRipple + eqDelta[idx] * 0.3f).coerceIn(45f, 102f)
+            }
+        }
+
+        val peakIdx = measured.indices.maxByOrNull { measured[it] - target[it] } ?: 8
+        val peakHz = _workbench.value.measurement.freqsHz[peakIdx]
+        val snapshot = _workbench.value.measurement.copy(
+            title = "Cabin Sweep ${System.currentTimeMillis() % 1000}",
+            measuredDb = measured,
+            targetDb = target,
+            peakResonanceHz = peakHz,
+            noiseFloorDb = if (currentMic.isListening) currentMic.noiseFloorDb else -54.6f,
+            thdPercent = 0.38f,
+            deviceName = activeOutputDevice.value?.name ?: "Car Head Unit BT",
+            connectionType = activeOutputDevice.value?.transport?.name ?: AudioTransport.BLUETOOTH_A2DP.name,
+            fromLiveMic = currentMic.isListening
+        )
+
+        _workbench.update {
+            it.copy(
+                isSweepingRew = false,
+                sweepProgress = 1f,
+                measurement = snapshot,
+                statusBanner = "REW Sweep complete — modal peak at ${peakHz.toInt()} Hz"
             )
+        }
 
-            _workbench.update {
-                it.copy(
-                    isSweepingRew = false,
-                    sweepProgress = 1f,
-                    measurement = snapshot,
-                    statusBanner = "REW Sweep complete — modal peak at ${peakHz.toInt()} Hz"
+        cacheManager.cacheSweepImpulsePayload(
+            title = snapshot.title,
+            spectrumDb = snapshot.measuredDb,
+            impulseSamples = snapshot.impulseResponse,
+            budgetMb = settings.cacheBudgetMb
+        )
+
+        val uid = currentUserId
+        if (!uid.isNullOrBlank()) {
+            repository.saveMeasurement(
+                uid,
+                StoredMeasurement(
+                    title = snapshot.title,
+                    connectionType = snapshot.connectionType,
+                    deviceName = snapshot.deviceName,
+                    detectedSpeakers = snapshot.detectedSpeakers.toLong(),
+                    subwooferDetected = snapshot.subwooferDetected,
+                    noiseFloorDb = snapshot.noiseFloorDb.toDouble(),
+                    peakResonanceHz = snapshot.peakResonanceHz.toDouble(),
+                    thdPercent = snapshot.thdPercent.toDouble(),
+                    spectrumDb = snapshot.measuredDb.map { it.toDouble() }
                 )
-            }
-
-            cacheManager.cacheSweepImpulsePayload(
-                title = snapshot.title,
-                spectrumDb = snapshot.measuredDb,
-                impulseSamples = snapshot.impulseResponse,
-                budgetMb = settings.cacheBudgetMb
             )
-
-            val uid = currentUserId
-            if (!uid.isNullOrBlank()) {
-                repository.saveMeasurement(
-                    uid,
-                    StoredMeasurement(
-                        title = snapshot.title,
-                        connectionType = snapshot.connectionType,
-                        deviceName = snapshot.deviceName,
-                        detectedSpeakers = snapshot.detectedSpeakers.toLong(),
-                        subwooferDetected = snapshot.subwooferDetected,
-                        noiseFloorDb = snapshot.noiseFloorDb.toDouble(),
-                        peakResonanceHz = snapshot.peakResonanceHz.toDouble(),
-                        thdPercent = snapshot.thdPercent.toDouble(),
-                        spectrumDb = snapshot.measuredDb.map { it.toDouble() }
-                    )
-                )
-            }
         }
     }
 
@@ -589,7 +656,11 @@ class ApexTuneViewModel(
         _aiState.value = AiAnalysisState.Analyzing
         viewModelScope.launch {
             try {
+                val settings = engineSettings.value
                 val rec = aiAdvisor.analyzeCarSystem(
+                    context = appContext,
+                    apiKey = settings.geminiApiKey,
+                    preferredModel = settings.geminiModel,
                     device = activeOutputDevice.value,
                     channels = _workbench.value.channels,
                     measurement = _workbench.value.measurement,
@@ -603,6 +674,250 @@ class ApexTuneViewModel(
                 _aiState.value = AiAnalysisState.Error(e.localizedMessage ?: "AI system analysis failed")
             }
         }
+    }
+
+    fun requestAiSystemControl(userGoal: String) {
+        if (_isPlanningAiControl.value) return
+        val goal = userGoal.trim().ifBlank {
+            "Auto-detect connected audio device & speakers, analyze cabin acoustics, and perform full championship calibration."
+        }
+        _aiControlError.value = null
+        _isPlanningAiControl.value = true
+        appendAiLog("USER", "Command to Gemini AI", goal)
+
+        viewModelScope.launch {
+            try {
+                // Read-only hardware discovery so Gemini receives live connected device specs
+                audioEngine.refreshDevices()
+                val settings = engineSettings.value
+                val wb = _workbench.value
+                val plan = aiAdvisor.planFullCarEngineeringControl(
+                    context = appContext,
+                    apiKey = settings.geminiApiKey,
+                    preferredModel = settings.geminiModel,
+                    userGoal = goal,
+                    devices = connectedDevices.value,
+                    activeDevice = activeOutputDevice.value,
+                    channels = wb.channels,
+                    measurement = wb.measurement,
+                    currentCompressor = wb.compressorBands,
+                    currentSaturation = wb.saturation,
+                    currentLimiter = wb.limiter,
+                    currentGenre = wb.activeGenre,
+                    currentSweetSpot = wb.sweetSpot,
+                    latencyMs = measuredLatencyMs.value,
+                    dspLive = dspHardwareApplied.value
+                )
+                appendAiLog(
+                    "GEMINI",
+                    "Plan Ready (${plan.modelUsed} · Score ${plan.healthScore}/100)",
+                    "${plan.engineerDiagnosis} (${plan.actions.size} actions awaiting your permission)"
+                )
+                if (settings.aiRequirePermissionBeforeAction) {
+                    _pendingAiPlan.value = plan
+                } else {
+                    _pendingAiPlan.value = plan
+                    approveAndExecuteAiPlan(approveAll = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI planning failed", e)
+                val msg = e.localizedMessage ?: "Gemini AI engineering planner failed."
+                _aiControlError.value = msg
+                appendAiLog("SYSTEM", "AI Planner Error", msg)
+            } finally {
+                _isPlanningAiControl.value = false
+            }
+        }
+    }
+
+    fun togglePendingActionApproval(actionId: String) {
+        _pendingAiPlan.update { plan ->
+            plan?.copy(
+                actions = plan.actions.map { act ->
+                    if (act.id == actionId) act.copy(approved = !act.approved) else act
+                }
+            )
+        }
+    }
+
+    fun approveAndExecuteAiPlan(
+        approveAll: Boolean = false,
+        onRequestBtPermission: () -> Unit = {},
+        onRequestMicPermission: () -> Unit = {}
+    ) {
+        val plan = _pendingAiPlan.value ?: return
+        _pendingAiPlan.value = null
+        val selected = plan.actions.filter { approveAll || it.approved }
+        if (selected.isEmpty()) {
+            appendAiLog("PERMISSION_DENIED", "Execution Cancelled", "No AI actions were selected for execution.")
+            _workbench.update { it.copy(statusBanner = "No AI actions approved") }
+            return
+        }
+
+        appendAiLog(
+            "PERMISSION_GRANTED",
+            "User Approved ${selected.size}/${plan.actions.size} Actions",
+            selected.joinToString(" • ") { it.title }
+        )
+
+        viewModelScope.launch {
+            selected.forEach { action ->
+                when (val payload = action.payload) {
+                    AiToolPayload.ScanAudioDevices -> {
+                        onRequestBtPermission()
+                        audioEngine.refreshDevices()
+                    }
+                    AiToolPayload.AutoDetectSpeakers -> {
+                        executeSpeakerAutoDetect()
+                    }
+                    AiToolPayload.StartMicRta -> {
+                        val micGranted = ContextCompat.checkSelfPermission(
+                            appContext,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (micGranted) audioEngine.startMicRta()
+                        else onRequestMicPermission()
+                    }
+                    AiToolPayload.RunRewSweep -> {
+                        executeRewSweep()
+                    }
+                    is AiToolPayload.SetTargetAndGenre -> {
+                        _workbench.update { st ->
+                            st.copy(
+                                targetCurve = payload.targetCurve,
+                                activeGenre = payload.genre,
+                                masterGainDb = payload.masterGainDb,
+                                measurement = st.measurement.copy(targetDb = computeTargetCurve(payload.targetCurve))
+                            )
+                        }
+                    }
+                    is AiToolPayload.CalibrateSpeakerEq -> {
+                        _workbench.update { st ->
+                            st.copy(
+                                channels = st.channels.map { ch ->
+                                    if (ch.channel == payload.channel) ch.copy(eqBands = payload.eqBands) else ch
+                                }
+                            )
+                        }
+                    }
+                    is AiToolPayload.SetCrossoverAndPhase -> {
+                        _workbench.update { st ->
+                            st.copy(
+                                channels = st.channels.map { ch ->
+                                    if (ch.channel == payload.channel) {
+                                        ch.copy(
+                                            hpfHz = payload.hpfHz,
+                                            lpfHz = payload.lpfHz,
+                                            slope = payload.slope,
+                                            phaseInverted = payload.phaseInverted,
+                                            gainDb = payload.trimGainDb
+                                        )
+                                    } else ch
+                                }
+                            )
+                        }
+                    }
+                    is AiToolPayload.SetSweetSpotAndTimeAlignment -> {
+                        _workbench.update { st ->
+                            val updated = st.channels.map { ch ->
+                                val dist = payload.distancesCm[ch.channel] ?: ch.distanceCm
+                                ch.copy(distanceCm = dist)
+                            }
+                            st.copy(
+                                sweetSpot = payload.sweetSpot,
+                                channels = recalculateTimeAlignment(updated)
+                            )
+                        }
+                    }
+                    is AiToolPayload.ConfigureMultibandCompressor -> {
+                        _workbench.update { it.copy(compressorBands = payload.bands) }
+                    }
+                    is AiToolPayload.ConfigureSaturationAndLimiter -> {
+                        _workbench.update {
+                            it.copy(saturation = payload.saturation, limiter = payload.limiter)
+                        }
+                    }
+                    is AiToolPayload.ConfigureVocalAutotune -> {
+                        _workbench.update {
+                            it.copy(vocalAutotune = payload.vocalAutotune)
+                        }
+                    }
+                    AiToolPayload.UploadToCarDsp -> {
+                        syncLiveHardwareDsp()
+                        val wb = _workbench.value
+                        val report = DspMathEngine.buildHeadUnitUploadPayload(
+                            deviceName = activeOutputDevice.value?.name ?: "Car Head Unit",
+                            channels = wb.channels,
+                            compressor = wb.compressorBands,
+                            saturation = wb.saturation
+                        )
+                        _workbench.update { it.copy(lastUploadReport = report) }
+                    }
+                    is AiToolPayload.SaveCalibratedPreset -> {
+                        saveCurrentPreset(payload.name, payload.vehicleName)
+                    }
+                }
+            }
+            syncLiveHardwareDsp()
+            persistWorkbenchImmediately()
+            _workbench.update {
+                it.copy(statusBanner = "Gemini AI applied ${selected.size} approved engineering calibration steps")
+            }
+        }
+    }
+
+    fun denyPendingAiPlan() {
+        val plan = _pendingAiPlan.value ?: return
+        _pendingAiPlan.value = null
+        appendAiLog(
+            "PERMISSION_DENIED",
+            "User Denied AI Plan",
+            "Blocked ${plan.actions.size} proposed actions from modifying audio settings."
+        )
+        _workbench.update { it.copy(statusBanner = "AI changes denied — settings unchanged") }
+    }
+
+    private fun appendAiLog(role: String, title: String, message: String) {
+        val entry = AiConsoleLogEntry(
+            id = UUID.randomUUID().toString(),
+            role = role,
+            title = title,
+            message = message
+        )
+        _aiConsoleLogs.update { (listOf(entry) + it).take(30) }
+    }
+
+    fun saveGeminiSettings(apiKey: String, model: String, requirePermission: Boolean) {
+        viewModelScope.launch {
+            cacheManager.updateGeminiConfig(apiKey, model, requirePermission)
+            _apiKeyTestStatus.value = if (apiKey.isBlank()) "API key cleared" else "Saved settings for $model"
+            _workbench.update { it.copy(statusBanner = "Gemini AI settings saved ($model)") }
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        viewModelScope.launch {
+            cacheManager.clearGeminiApiKey()
+            _apiKeyTestStatus.value = "API key cleared"
+        }
+    }
+
+    fun testGeminiApiKey(apiKey: String, model: String) {
+        _apiKeyTestStatus.value = "Testing connection to $model..."
+        viewModelScope.launch {
+            val res = aiAdvisor.testApiKey(apiKey, model)
+            _apiKeyTestStatus.value = if (res.isSuccess) {
+                "Verified: ${res.getOrNull()}"
+            } else {
+                "Failed: ${res.exceptionOrNull()?.localizedMessage ?: "Invalid key or network error"}"
+            }
+        }
+    }
+
+    fun clearApiKeyTestStatus() {
+        _apiKeyTestStatus.value = null
     }
 
     fun applyAiRecommendation(rec: AiCalibrationRecommendation) {
@@ -787,6 +1102,96 @@ class ApexTuneViewModel(
         }
     }
 
+    fun setDspMasterEnabled(enabled: Boolean) {
+        _workbench.update {
+            it.copy(
+                dspMasterEnabled = enabled,
+                statusBanner = if (enabled) "All DSP Settings ON — Calibration Active"
+                else "All DSP Settings OFF (Bypassed) — Calibration Preserved"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
+    fun setVisualizerStyle(style: VisualizerBarStyle) {
+        _workbench.update { it.copy(visualizerStyle = style) }
+        persistWorkbenchImmediately()
+    }
+
+    fun toggleMediaPlayPause() {
+        val s = engineSettings.value
+        audioEngine.toggleMediaPlayPause(s.sampleRateHz, s.bufferSizeFrames)
+    }
+
+    fun nextMediaTrack() {
+        val s = engineSettings.value
+        audioEngine.nextMediaTrack(s.sampleRateHz, s.bufferSizeFrames)
+    }
+
+    fun previousMediaTrack() {
+        val s = engineSettings.value
+        audioEngine.previousMediaTrack(s.sampleRateHz, s.bufferSizeFrames)
+    }
+
+    fun updateVocalAutotune(transform: (VocalAutotuneConfig) -> VocalAutotuneConfig) {
+        _workbench.update { it.copy(vocalAutotune = transform(it.vocalAutotune)) }
+        syncLiveHardwareDsp()
+    }
+
+    fun applyVocalAutotunePreset(presetName: String) {
+        val next = when (presetName) {
+            "Hard Trap (0ms)" -> _workbench.value.vocalAutotune.copy(
+                enabled = true,
+                presetName = presetName,
+                retuneSpeedMs = 0f,
+                humanizePercent = 5f,
+                flexTunePercent = 10f,
+                formantShiftSemitones = 0.5f,
+                deEsserDb = 8.0f,
+                vocalAirGainDb = 4.0f
+            )
+            "Modern Pop" -> _workbench.value.vocalAutotune.copy(
+                enabled = true,
+                presetName = presetName,
+                retuneSpeedMs = 15f,
+                humanizePercent = 30f,
+                flexTunePercent = 25f,
+                formantShiftSemitones = 0f,
+                deEsserDb = 7.0f,
+                vocalAirGainDb = 3.2f
+            )
+            "Warm Ballad" -> _workbench.value.vocalAutotune.copy(
+                enabled = true,
+                presetName = presetName,
+                retuneSpeedMs = 42f,
+                humanizePercent = 72f,
+                flexTunePercent = 55f,
+                formantShiftSemitones = -0.8f,
+                deEsserDb = 5.5f,
+                vocalAirGainDb = 2.0f
+            )
+            else -> _workbench.value.vocalAutotune.copy(
+                enabled = true,
+                presetName = "Studio Natural",
+                retuneSpeedMs = 26f,
+                humanizePercent = 52f,
+                flexTunePercent = 42f,
+                formantShiftSemitones = 0f,
+                deEsserDb = 6.5f,
+                vocalAirGainDb = 2.5f
+            )
+        }
+        _workbench.update {
+            it.copy(
+                vocalAutotune = next,
+                statusBanner = "Vocal Autotune: $presetName (${next.keyNote.label} ${next.scale.label})"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
     fun setDarkTheme(enabled: Boolean) {
         viewModelScope.launch { cacheManager.updateDarkTheme(enabled) }
     }
@@ -806,7 +1211,7 @@ class ApexTuneViewModel(
     fun clearCache() {
         viewModelScope.launch {
             cacheManager.clearAllCache()
-            _workbench.update { it.copy(statusBanner = "DSP impulse & sweep cache cleared") }
+            _workbench.update { it.copy(statusBanner = "Temp cache cleared — EQ & calibration preserved") }
         }
     }
 
@@ -818,11 +1223,24 @@ class ApexTuneViewModel(
         _workbench.update { it.copy(lastUploadReport = null) }
     }
 
+    private fun persistWorkbenchImmediately() {
+        val snapshot = WorkbenchStateSerializer.toJson(_workbench.value)
+        viewModelScope.launch {
+            runCatching { cacheManager.saveWorkbenchSnapshotJson(snapshot) }
+        }
+    }
+
     private fun syncLiveHardwareDsp() {
         val state = _workbench.value
         val activeCh = state.channels.first { it.channel == state.selectedChannel }
         val subBoost = state.saturation.subHarmonicBoostDb
-        audioEngine.applyLiveDspToSession(state.masterGainDb, activeCh, subBoost)
+        audioEngine.applyLiveDspToSession(
+            dspMasterEnabled = state.dspMasterEnabled,
+            masterGainDb = state.masterGainDb,
+            activeChannel = activeCh,
+            subBoostDb = subBoost,
+            vocalAutotune = state.vocalAutotune
+        )
     }
 
     override fun onCleared() {

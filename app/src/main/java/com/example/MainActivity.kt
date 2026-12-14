@@ -25,14 +25,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -72,9 +76,12 @@ import com.example.data.LocalCacheManager
 import com.example.firebase.configureAppCheck
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.screens.AiPermissionApprovalDialog
+import com.example.ui.screens.AiPilotScreen
 import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.MasteringVaultScreen
 import com.example.ui.screens.RewAnalyzerScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StageConnectScreen
 import com.example.ui.theme.ApexTuneTheme
 import com.example.ui.theme.NeonCyan
@@ -97,6 +104,7 @@ enum class StudioTab(
     STAGE("stage_connect", "Stage", Icons.Rounded.DirectionsCar, Icons.Outlined.DirectionsCar),
     EQ("parametric_eq", "EQ", Icons.Rounded.Equalizer, Icons.Outlined.Equalizer),
     REW("rew_analyzer", "REW Lab", Icons.Rounded.Analytics, Icons.Outlined.Analytics),
+    AI_PILOT("ai_pilot", "AI Pilot", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
     MASTER("mastering_vault", "Master", Icons.Rounded.Tune, Icons.Outlined.Tune)
 }
 
@@ -179,6 +187,7 @@ fun ApexTuneStudioHost(
                 } else null
                 val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 ApexTuneViewModel(
+                    appContext = app.applicationContext,
                     repository = CalibrationRepository(db, auth),
                     cacheManager = LocalCacheManager(app),
                     audioEngine = HardwareAudioEngine(app, engineScope),
@@ -200,14 +209,23 @@ fun ApexTuneStudioHost(
     val activeSignalMode by viewModel.activeSignalMode.collectAsStateWithLifecycle()
     val dspHardwareApplied by viewModel.dspHardwareApplied.collectAsStateWithLifecycle()
     val measuredLatencyMs by viewModel.measuredLatencyMs.collectAsStateWithLifecycle()
+    val mediaState by viewModel.mediaState.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val pendingAiPlan by viewModel.pendingAiPlan.collectAsStateWithLifecycle()
+    val isPlanningAiControl by viewModel.isPlanningAiControl.collectAsStateWithLifecycle()
+    val aiControlError by viewModel.aiControlError.collectAsStateWithLifecycle()
+    val aiConsoleLogs by viewModel.aiConsoleLogs.collectAsStateWithLifecycle()
+    val apiKeyTestStatus by viewModel.apiKeyTestStatus.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(StudioTab.STAGE) }
     var showOptionalSignInScreen by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     if (showOptionalSignInScreen) {
         BackHandler { showOptionalSignInScreen = false }
+    } else if (showSettingsScreen) {
+        BackHandler { showSettingsScreen = false }
     } else if (currentTab != StudioTab.STAGE) {
         BackHandler { currentTab = StudioTab.STAGE }
     }
@@ -257,6 +275,40 @@ fun ApexTuneStudioHost(
     }
 
     ApexTuneTheme(darkTheme = engineSettings.darkTheme) {
+        pendingAiPlan?.let { plan ->
+            AiPermissionApprovalDialog(
+                plan = plan,
+                onToggleAction = { viewModel.togglePendingActionApproval(it) },
+                onApproveSelected = {
+                    viewModel.approveAndExecuteAiPlan(
+                        approveAll = false,
+                        onRequestBtPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                        },
+                        onRequestMicPermission = {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    )
+                },
+                onApproveAll = {
+                    viewModel.approveAndExecuteAiPlan(
+                        approveAll = true,
+                        onRequestBtPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                        },
+                        onRequestMicPermission = {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    )
+                },
+                onDenyAll = { viewModel.denyPendingAiPlan() }
+            )
+        }
+
         if (showOptionalSignInScreen && currentUserId == null) {
             AuthScreen(
                 onAuthSuccess = {
@@ -266,6 +318,25 @@ fun ApexTuneStudioHost(
                 onContinueOffline = {
                     showOptionalSignInScreen = false
                 }
+            )
+            return@ApexTuneTheme
+        }
+
+        if (showSettingsScreen) {
+            SettingsScreen(
+                engineSettings = engineSettings,
+                cacheUsedBytes = cacheUsedBytes,
+                measuredLatencyMs = measuredLatencyMs,
+                apiKeyTestStatus = apiKeyTestStatus,
+                userEmail = userEmail,
+                viewModel = viewModel,
+                onAuthSuccess = { onAuthStateChanged() },
+                onSignOut = {
+                    signOutUser(credentialManager, scope) {
+                        onAuthStateChanged()
+                    }
+                },
+                onBack = { showSettingsScreen = false }
             )
             return@ApexTuneTheme
         }
@@ -303,7 +374,7 @@ fun ApexTuneStudioHost(
                                 )
                             }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 androidx.compose.material3.TextButton(
@@ -324,6 +395,16 @@ fun ApexTuneStudioHost(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.tertiary
                                 )
+                                IconButton(
+                                    onClick = { showSettingsScreen = true },
+                                    modifier = Modifier.testTag("open_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Settings",
+                                        tint = if (engineSettings.geminiApiKey.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -395,8 +476,11 @@ fun ApexTuneStudioHost(
                             when (currentTab) {
                                 StudioTab.STAGE -> StageConnectScreen(
                                     workbench = workbench,
+                                    engineSettings = engineSettings,
+                                    cacheUsedBytes = cacheUsedBytes,
                                     devices = devices,
                                     activeDevice = activeDevice,
+                                    mediaState = mediaState,
                                     activeSignalMode = activeSignalMode,
                                     measuredLatencyMs = measuredLatencyMs,
                                     dspHardwareApplied = dspHardwareApplied,
@@ -421,12 +505,26 @@ fun ApexTuneStudioHost(
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 )
+                                StudioTab.AI_PILOT -> AiPilotScreen(
+                                    workbench = workbench,
+                                    engineSettings = engineSettings,
+                                    devices = devices,
+                                    activeDevice = activeDevice,
+                                    measuredLatencyMs = measuredLatencyMs,
+                                    isPlanning = isPlanningAiControl,
+                                    planError = aiControlError,
+                                    consoleLogs = aiConsoleLogs,
+                                    viewModel = viewModel,
+                                    onOpenSettings = { showSettingsScreen = true }
+                                )
                                 StudioTab.MASTER -> MasteringVaultScreen(
                                     workbench = workbench,
                                     presetsState = presetsState,
                                     engineSettings = engineSettings,
                                     cacheUsedBytes = cacheUsedBytes,
                                     measuredLatencyMs = measuredLatencyMs,
+                                    mediaState = mediaState,
+                                    micTelemetry = micTelemetry,
                                     userEmail = userEmail,
                                     viewModel = viewModel,
                                     onExportBackup = {

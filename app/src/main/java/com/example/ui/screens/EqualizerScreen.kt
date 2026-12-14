@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +33,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -42,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +53,8 @@ import com.example.audio.DspMathEngine
 import com.example.model.CrossoverSlope
 import com.example.model.FilterType
 import com.example.model.RewPlotMode
+import com.example.ui.components.ProFaderBar
+import com.example.ui.components.ProRotaryKnob
 import com.example.ui.components.RewSpectrumCanvas
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.NeonAmber
@@ -77,7 +82,7 @@ fun EqualizerScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Per-Speaker Selector Strip
+        // 1. Per-Speaker Selector Strip & Transfer Curve
         item {
             StudioCard {
                 Row(
@@ -85,12 +90,15 @@ fun EqualizerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Per-Speaker Parametric EQ", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Separate calibration for ${activeChannel.channel.displayName}",
+                            if (workbench.dspMasterEnabled)
+                                "Separate calibration for ${activeChannel.channel.displayName}"
+                            else
+                                "DSP Bypassed — tuning saved for when DSP is ON",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (workbench.dspMasterEnabled) MaterialTheme.colorScheme.onSurfaceVariant else NeonAmber
                         )
                     }
                     Text(
@@ -126,7 +134,6 @@ fun EqualizerScreen(
                     }
                 }
 
-                // Live Biquad Transfer + Target Curve Graph
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -179,7 +186,7 @@ fun EqualizerScreen(
             }
         }
 
-        // 2. 10-Band Parametric Fader Bank + Selected Band Fine Q & Filter Controls
+        // 2. Animated 10-Band Strip + Dual Knob & Fader Bar Controls
         item {
             StudioCard {
                 Text("10-Band Parametric Bank (${activeChannel.channel.shortLabel})", style = MaterialTheme.typography.titleMedium)
@@ -193,6 +200,17 @@ fun EqualizerScreen(
                     activeChannel.eqBands.forEach { band ->
                         val isFocused = band.index == focusedBandIndex
                         val freqLabel = if (band.freqHz >= 1000f) "${(band.freqHz / 1000f).toInt()}k" else "${band.freqHz.toInt()}"
+                        val barNorm by animateFloatAsState(
+                            targetValue = ((band.gainDb + 12f) / 24f).coerceIn(0.06f, 1f),
+                            animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+                            label = "eq_strip_${band.index}"
+                        )
+                        val bandColor = when {
+                            !band.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                            band.gainDb > 0.2f -> NeonLime
+                            band.gainDb < -0.2f -> NeonMagenta
+                            else -> NeonCyan
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isFocused) NeonCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.background,
@@ -211,15 +229,27 @@ fun EqualizerScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(freqLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // Animated vertical mini bar meter per band
+                                Box(
+                                    modifier = Modifier
+                                        .width(10.dp)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(0xFF10192A)),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .fillMaxHeight(barNorm)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Brush.verticalGradient(listOf(bandColor, bandColor.copy(alpha = 0.35f))))
+                                    )
+                                }
                                 Text(
                                     text = "${if (band.gainDb >= 0) "+" else ""}${"%.1f".format(band.gainDb)}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = when {
-                                        !band.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        band.gainDb > 0.2f -> NeonLime
-                                        band.gainDb < -0.2f -> NeonMagenta
-                                        else -> NeonCyan
-                                    }
+                                    color = bandColor
                                 )
                                 Text("Q${"%.1f".format(band.qFactor)}", style = MaterialTheme.typography.labelSmall, color = NeonAmber)
                             }
@@ -227,14 +257,14 @@ fun EqualizerScreen(
                     }
                 }
 
-                // Fine control panel for focused EQ band
+                // Dual Knob + Animated Fader Bar Control Console for Focused Band
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.background)
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -256,33 +286,49 @@ fun EqualizerScreen(
                         }
                     }
 
+                    // Dual Rotary Knobs for Precision Gain & Q Turning
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        Text("Gain", style = MaterialTheme.typography.bodySmall)
-                        Text("${if (focusedBand.gainDb >= 0) "+" else ""}${"%.1f".format(focusedBand.gainDb)} dB", style = MaterialTheme.typography.labelMedium)
+                        ProRotaryKnob(
+                            label = "Band Gain",
+                            value = focusedBand.gainDb,
+                            valueRange = -12f..12f,
+                            formattedValue = "${if (focusedBand.gainDb >= 0) "+" else ""}${"%.1f".format(focusedBand.gainDb)} dB",
+                            onValueChange = { viewModel.updateBandGain(focusedBand.index, it) },
+                            accentColor = NeonCyan,
+                            defaultValue = 0f
+                        )
+                        ProRotaryKnob(
+                            label = "Q Bandwidth",
+                            value = focusedBand.qFactor,
+                            valueRange = 0.5f..8.0f,
+                            formattedValue = "Q ${"%.1f".format(focusedBand.qFactor)}",
+                            onValueChange = { viewModel.updateBandQ(focusedBand.index, it) },
+                            accentColor = NeonAmber,
+                            defaultValue = 1.4f
+                        )
                     }
-                    Slider(
+
+                    ProFaderBar(
+                        label = "Fine Gain Fader",
+                        valueText = "${if (focusedBand.gainDb >= 0) "+" else ""}${"%.1f".format(focusedBand.gainDb)} dB",
                         value = focusedBand.gainDb,
-                        onValueChange = { viewModel.updateBandGain(focusedBand.index, it) },
                         valueRange = -12f..12f,
-                        colors = SliderDefaults.colors(thumbColor = NeonCyan, activeTrackColor = NeonCyan),
+                        onValueChange = { viewModel.updateBandGain(focusedBand.index, it) },
+                        accentColor = NeonCyan,
+                        centerDetentValue = 0f,
                         modifier = Modifier.testTag("eq_band_gain_slider")
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Q Bandwidth", style = MaterialTheme.typography.bodySmall)
-                        Text("Q = ${"%.1f".format(focusedBand.qFactor)}", style = MaterialTheme.typography.labelMedium, color = NeonAmber)
-                    }
-                    Slider(
+                    ProFaderBar(
+                        label = "Q Factor Bar",
+                        valueText = "Q = ${"%.1f".format(focusedBand.qFactor)}",
                         value = focusedBand.qFactor,
-                        onValueChange = { viewModel.updateBandQ(focusedBand.index, it) },
                         valueRange = 0.5f..8.0f,
-                        colors = SliderDefaults.colors(thumbColor = NeonAmber, activeTrackColor = NeonAmber)
+                        onValueChange = { viewModel.updateBandQ(focusedBand.index, it) },
+                        accentColor = NeonAmber
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -298,7 +344,7 @@ fun EqualizerScreen(
             }
         }
 
-        // 3. Per-Speaker Crossover, Phase & Trim Controls
+        // 3. Per-Speaker Crossover Knobs, Phase & Animated Bars
         item {
             StudioCard {
                 Text("Crossover, Phase & Trim · ${activeChannel.channel.displayName}", style = MaterialTheme.typography.titleMedium)
@@ -335,45 +381,60 @@ fun EqualizerScreen(
                     )
                 }
 
-                Column {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("Channel Trim Gain", style = MaterialTheme.typography.bodySmall)
-                        Text("${"%.1f".format(activeChannel.gainDb)} dB", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
-                    }
-                    Slider(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    ProRotaryKnob(
+                        label = "Trim Gain",
                         value = activeChannel.gainDb,
+                        valueRange = -18f..12f,
+                        formattedValue = "${"%.1f".format(activeChannel.gainDb)} dB",
                         onValueChange = { viewModel.updateChannelControls(gainDb = ((it * 10f).toInt()) / 10f) },
-                        valueRange = -18f..12f
+                        accentColor = NeonCyan,
+                        defaultValue = 0f
                     )
-                }
-
-                Column {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("High-Pass Crossover (HPF)", style = MaterialTheme.typography.bodySmall)
-                        Text("${activeChannel.hpfHz.toInt()} Hz", style = MaterialTheme.typography.labelMedium, color = NeonLime)
-                    }
-                    Slider(
+                    ProRotaryKnob(
+                        label = "HPF Cutoff",
                         value = activeChannel.hpfHz,
+                        valueRange = 20f..500f,
+                        formattedValue = "${activeChannel.hpfHz.toInt()} Hz",
                         onValueChange = { viewModel.updateChannelControls(hpfHz = it) },
-                        valueRange = 20f..500f
+                        accentColor = NeonLime,
+                        defaultValue = activeChannel.channel.defaultHpfHz
+                    )
+                    ProRotaryKnob(
+                        label = "LPF Cutoff",
+                        value = activeChannel.lpfHz,
+                        valueRange = 45f..20000f,
+                        formattedValue = if (activeChannel.lpfHz >= 19500f) "Bypass" else "${activeChannel.lpfHz.toInt()}Hz",
+                        onValueChange = { viewModel.updateChannelControls(lpfHz = it) },
+                        accentColor = NeonMagenta,
+                        defaultValue = activeChannel.channel.defaultLpfHz
                     )
                 }
 
-                Column {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("Low-Pass Crossover (LPF)", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            if (activeChannel.lpfHz >= 19500f) "Bypass (20kHz)" else "${activeChannel.lpfHz.toInt()} Hz",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NeonMagenta
-                        )
-                    }
-                    Slider(
-                        value = activeChannel.lpfHz,
-                        onValueChange = { viewModel.updateChannelControls(lpfHz = it) },
-                        valueRange = 45f..20000f
-                    )
-                }
+                ProFaderBar(
+                    label = "High-Pass Crossover (HPF)",
+                    valueText = "${activeChannel.hpfHz.toInt()} Hz",
+                    value = activeChannel.hpfHz,
+                    valueRange = 20f..500f,
+                    onValueChange = { viewModel.updateChannelControls(hpfHz = it) },
+                    accentColor = NeonLime
+                )
+
+                ProFaderBar(
+                    label = "Low-Pass Crossover (LPF)",
+                    valueText = if (activeChannel.lpfHz >= 19500f) "Bypass (20kHz)" else "${activeChannel.lpfHz.toInt()} Hz",
+                    value = activeChannel.lpfHz,
+                    valueRange = 45f..20000f,
+                    onValueChange = { viewModel.updateChannelControls(lpfHz = it) },
+                    accentColor = NeonMagenta
+                )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CrossoverSlope.entries.forEach { slope ->
@@ -385,17 +446,15 @@ fun EqualizerScreen(
                     }
                 }
 
-                Column {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("Master Preamp Output Gain", style = MaterialTheme.typography.bodySmall)
-                        Text("${"%.1f".format(workbench.masterGainDb)} dB", style = MaterialTheme.typography.labelMedium, color = NeonAmber)
-                    }
-                    Slider(
-                        value = workbench.masterGainDb,
-                        onValueChange = { viewModel.updateMasterGain(it) },
-                        valueRange = -12f..6f
-                    )
-                }
+                ProFaderBar(
+                    label = "Master Preamp Output Gain",
+                    valueText = "${"%.1f".format(workbench.masterGainDb)} dB",
+                    value = workbench.masterGainDb,
+                    valueRange = -12f..6f,
+                    onValueChange = { viewModel.updateMasterGain(it) },
+                    accentColor = NeonAmber,
+                    centerDetentValue = 0f
+                )
             }
         }
     }

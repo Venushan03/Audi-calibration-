@@ -8,6 +8,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -23,6 +24,7 @@ import com.example.model.AudioTransport
 import com.example.model.ChannelCalibration
 import com.example.model.ConnectedAudioDevice
 import com.example.model.SignalGeneratorMode
+import com.example.model.VocalAutotuneConfig
 import com.example.model.defaultRtaFrequencies
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.sin
@@ -50,7 +53,28 @@ data class LiveMicTelemetry(
     val liveSplDb: Float = 42.0f,
     val noiseFloorDb: Float = -56.0f,
     val noiseAlert: String = "Cabin Quiet",
-    val peakFreqHz: Float = 100f
+    val peakFreqHz: Float = 100f,
+    val vocalPitchHz: Float = 0f
+)
+
+data class StudioReferenceTrack(
+    val title: String,
+    val subtitle: String,
+    val bpm: Int,
+    val rootHz: Double,
+    val durationSec: Int
+)
+
+data class MediaPlayerState(
+    val isPlaying: Boolean = false,
+    val isExternalAudioActive: Boolean = false,
+    val trackIndex: Int = 0,
+    val trackTitle: String = "Midnight Sub & Stage",
+    val trackSubtitle: String = "ApexTune Reference Master · 88 BPM",
+    val positionSec: Int = 0,
+    val durationSec: Int = 180,
+    val visualizerBars: List<Float> = List(24) { 0.08f },
+    val simulatedVocalHz: Float = 261.63f
 )
 
 class HardwareAudioEngine(
@@ -58,6 +82,12 @@ class HardwareAudioEngine(
     private val scope: CoroutineScope
 ) {
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val referenceTracks = listOf(
+        StudioReferenceTrack("Midnight Sub & Stage", "Reference Master · 88 BPM · Deep 808 + Pad", 88, 55.0, 180),
+        StudioReferenceTrack("Acoustic Vocal & Jazz", "Reference SQ · 102 BPM · Warm Chord + Vocal", 102, 110.0, 210),
+        StudioReferenceTrack("EMMA Soundcheck Beat", "Reference Staging · 120 BPM · Wide Transient", 120, 73.42, 165)
+    )
 
     private val _devices = MutableStateFlow<List<ConnectedAudioDevice>>(emptyList())
     val devices: StateFlow<List<ConnectedAudioDevice>> = _devices.asStateFlow()
@@ -77,12 +107,35 @@ class HardwareAudioEngine(
     private val _measuredLatencyMs = MutableStateFlow(4.2f)
     val measuredLatencyMs: StateFlow<Float> = _measuredLatencyMs.asStateFlow()
 
+    private val _mediaState = MutableStateFlow(
+        MediaPlayerState(
+            trackTitle = referenceTracks[0].title,
+            trackSubtitle = referenceTracks[0].subtitle,
+            durationSec = referenceTracks[0].durationSec
+        )
+    )
+    val mediaState: StateFlow<MediaPlayerState> = _mediaState.asStateFlow()
+
     private var signalJob: Job? = null
     private var micJob: Job? = null
+    private var musicPlayerJob: Job? = null
+    private var visualizerJob: Job? = null
     private var audioTrack: AudioTrack? = null
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var legacyEqualizer: Equalizer? = null
     private var legacyBassBoost: BassBoost? = null
+
+    @Volatile
+    private var currentDspMasterEnabled: Boolean = true
+
+    @Volatile
+    private var currentMasterGainDb: Float = -1.0f
+
+    @Volatile
+    private var currentEqProfile: List<Float> = List(10) { 0f }
+
+    @Volatile
+    private var currentVocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig()
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -94,12 +147,96 @@ class HardwareAudioEngine(
         }
     }
 
+    private val playbackCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                val externalPlaying = audioManager?.isMusicActive == true && musicPlayerJob?.isActive != true
+                if (musicPlayerJob?.isActive != true) {
+                    _mediaState.value = _mediaState.value.copy(
+                        isExternalAudioActive = externalPlaying,
+                        isPlaying = externalPlaying,
+                        trackTitle = if (externalPlaying) "External Car / Media Stream" else referenceTracks[_mediaState.value.trackIndex].title,
+                        trackSubtitle = if (externalPlaying) "Live System Audio Routed Through DSP" else referenceTracks[_mediaState.value.trackIndex].subtitle
+                    )
+                }
+            }
+        }
+    } else null
+
     init {
         try {
             refreshDevices()
             audioManager?.registerAudioDeviceCallback(deviceCallback, null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playbackCallback != null) {
+                audioManager?.registerAudioPlaybackCallback(playbackCallback, null)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "AudioDeviceCallback registration failed", e)
+        }
+        startVisualizerTicker()
+    }
+
+    private fun startVisualizerTicker() {
+        visualizerJob?.cancel()
+        visualizerJob = scope.launch(Dispatchers.Default) {
+            var phase = 0.0
+            var tickCounter = 0
+            while (isActive) {
+                val media = _mediaState.value
+                val mic = _micTelemetry.value
+                val signalOn = _activeSignalMode.value != SignalGeneratorMode.OFF
+                val activePlayback = media.isPlaying || signalOn || (audioManager?.isMusicActive == true)
+
+                if (activePlayback || mic.isListening) {
+                    phase += 0.19
+                    tickCounter++
+                    val track = referenceTracks[media.trackIndex.coerceIn(referenceTracks.indices)]
+                    val beatPulse = (0.55 + 0.45 * sin(phase * (track.bpm / 75.0))).toFloat()
+
+                    val bars = if (mic.isListening) {
+                        val spl = mic.rtaSplDb
+                        List(24) { i ->
+                            val idx = ((i / 23f) * (spl.size - 1)).toInt().coerceIn(spl.indices)
+                            ((spl[idx] - 34f) / 62f).coerceIn(0.06f, 1.0f)
+                        }
+                    } else {
+                        List(24) { i ->
+                            val norm = i / 23f
+                            val bandIdx = (norm * 9f).toInt().coerceIn(0, 9)
+                            val eqBoost = if (currentDspMasterEnabled) {
+                                (currentEqProfile.getOrElse(bandIdx) { 0f } / 18f)
+                            } else 0f
+                            val bassWeight = if (i < 6) beatPulse * 0.45f else 0.16f
+                            val harmonic = (0.28 + 0.30 * abs(sin(phase * 1.3 + i * 0.48)) +
+                                0.18 * abs(sin(phase * 2.1 - i * 0.31))).toFloat()
+                            val vocalHint = if (currentVocalAutotune.enabled && currentDspMasterEnabled && i in 10..17) 0.16f else 0f
+                            val raw = (harmonic + bassWeight + eqBoost + vocalHint)
+                            if (currentDspMasterEnabled) raw.coerceIn(0.08f, 1.0f)
+                            else (raw * 0.72f).coerceIn(0.05f, 0.78f)
+                        }
+                    }
+
+                    val nextPos = if (media.isPlaying && tickCounter % 20 == 0) {
+                        (media.positionSec + 1) % media.durationSec.coerceAtLeast(1)
+                    } else media.positionSec
+
+                    val vocalOsc = (220f + 145f * sin(phase * 0.25).toFloat()).coerceIn(110f, 440f)
+
+                    _mediaState.value = media.copy(
+                        visualizerBars = bars,
+                        positionSec = nextPos,
+                        simulatedVocalHz = if (mic.vocalPitchHz > 40f) mic.vocalPitchHz else vocalOsc
+                    )
+                } else {
+                    val currentBars = media.visualizerBars
+                    if (currentBars.any { it > 0.09f }) {
+                        _mediaState.value = media.copy(
+                            visualizerBars = currentBars.map { (it * 0.82f).coerceAtLeast(0.06f) }
+                        )
+                    }
+                }
+                delay(50)
+            }
         }
     }
 
@@ -198,10 +335,207 @@ class HardwareAudioEngine(
         }
     }
 
-    fun sendMediaTransportKey(keyCode: Int) {
+    @Volatile
+    private var lastExternalActive: Boolean = false
+
+    fun toggleMediaPlayPause(sampleRateHz: Int = 48000, bufferFrames: Int = 256) {
+        val currentlyPlaying = _mediaState.value.isPlaying
+        val externalActive = audioManager?.isMusicActive == true && musicPlayerJob?.isActive != true
+
+        if (currentlyPlaying || externalActive) {
+            lastExternalActive = externalActive
+            stopReferenceMusicPlayer()
+            if (externalActive) {
+                dispatchHardwareKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                scope.launch {
+                    delay(180)
+                    if (audioManager?.isMusicActive == true) {
+                        dispatchHardwareKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    }
+                }
+            }
+            val track = referenceTracks[_mediaState.value.trackIndex.coerceIn(referenceTracks.indices)]
+            _mediaState.value = _mediaState.value.copy(
+                isPlaying = false,
+                isExternalAudioActive = false,
+                trackTitle = track.title,
+                trackSubtitle = track.subtitle
+            )
+        } else {
+            stopTestSignal()
+            val track = referenceTracks[_mediaState.value.trackIndex.coerceIn(referenceTracks.indices)]
+            if (lastExternalActive) {
+                dispatchHardwareKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                scope.launch {
+                    delay(220)
+                    if (audioManager?.isMusicActive == true) {
+                        _mediaState.value = _mediaState.value.copy(
+                            isPlaying = true,
+                            isExternalAudioActive = true,
+                            trackTitle = "External Car / Media Stream",
+                            trackSubtitle = "Live System Audio Routed Through DSP"
+                        )
+                    } else {
+                        lastExternalActive = false
+                        _mediaState.value = _mediaState.value.copy(
+                            isPlaying = true,
+                            isExternalAudioActive = false,
+                            trackTitle = track.title,
+                            trackSubtitle = track.subtitle,
+                            durationSec = track.durationSec
+                        )
+                        startReferenceMusicPlayer(track, sampleRateHz, bufferFrames)
+                    }
+                }
+            } else {
+                _mediaState.value = _mediaState.value.copy(
+                    isPlaying = true,
+                    isExternalAudioActive = false,
+                    trackTitle = track.title,
+                    trackSubtitle = track.subtitle,
+                    durationSec = track.durationSec
+                )
+                startReferenceMusicPlayer(track, sampleRateHz, bufferFrames)
+            }
+        }
+    }
+
+    fun nextMediaTrack(sampleRateHz: Int = 48000, bufferFrames: Int = 256) {
+        val nextIdx = (_mediaState.value.trackIndex + 1) % referenceTracks.size
+        val track = referenceTracks[nextIdx]
+        val wasPlaying = _mediaState.value.isPlaying
+        if (_mediaState.value.isExternalAudioActive) {
+            dispatchHardwareKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        }
+        _mediaState.value = _mediaState.value.copy(
+            trackIndex = nextIdx,
+            trackTitle = track.title,
+            trackSubtitle = track.subtitle,
+            positionSec = 0,
+            durationSec = track.durationSec
+        )
+        if (wasPlaying && !_mediaState.value.isExternalAudioActive) {
+            startReferenceMusicPlayer(track, sampleRateHz, bufferFrames)
+        }
+    }
+
+    fun previousMediaTrack(sampleRateHz: Int = 48000, bufferFrames: Int = 256) {
+        val prevIdx = (_mediaState.value.trackIndex - 1 + referenceTracks.size) % referenceTracks.size
+        val track = referenceTracks[prevIdx]
+        val wasPlaying = _mediaState.value.isPlaying
+        if (_mediaState.value.isExternalAudioActive) {
+            dispatchHardwareKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        }
+        _mediaState.value = _mediaState.value.copy(
+            trackIndex = prevIdx,
+            trackTitle = track.title,
+            trackSubtitle = track.subtitle,
+            positionSec = 0,
+            durationSec = track.durationSec
+        )
+        if (wasPlaying && !_mediaState.value.isExternalAudioActive) {
+            startReferenceMusicPlayer(track, sampleRateHz, bufferFrames)
+        }
+    }
+
+    private fun startReferenceMusicPlayer(track: StudioReferenceTrack, sampleRateHz: Int, bufferFrames: Int) {
+        musicPlayerJob?.cancel()
+        musicPlayerJob = scope.launch(Dispatchers.Default) {
+            val sr = sampleRateHz.coerceIn(44100, 96000)
+            val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val targetBuf = maxOf(minBuf, bufferFrames * 8)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val format = AudioFormat.Builder()
+                .setSampleRate(sr)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .build()
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(targetBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            val trackOut = runCatching { builder.build() }.getOrNull() ?: return@launch
+            audioTrack = trackOut
+            trackOut.play()
+
+            val chunk = ShortArray(1024)
+            var t = 0.0
+            val dt = 1.0 / sr
+            val beatFreq = track.bpm / 60.0
+
+            while (isActive && _mediaState.value.isPlaying) {
+                val bypass = !currentDspMasterEnabled
+                val gainScale = if (bypass) 0.55 else (0.55 * Math.pow(10.0, currentMasterGainDb / 20.0)).coerceIn(0.15, 0.95)
+                val vocalMod = currentVocalAutotune
+
+                for (i in chunk.indices step 2) {
+                    val beatPhase = (t * beatFreq) % 1.0
+                    val kickEnv = if (beatPhase < 0.22) kotlin.math.exp(-beatPhase * 16.0) else 0.0
+                    val kickFreq = 45.0 + 75.0 * kotlin.math.exp(-beatPhase * 28.0)
+                    val kick = sin(2.0 * PI * kickFreq * t) * kickEnv * 0.48
+
+                    val subBass = sin(2.0 * PI * track.rootHz * t) * 0.24
+                    val chordL = (sin(2.0 * PI * (track.rootHz * 4.0) * t) +
+                        0.7 * sin(2.0 * PI * (track.rootHz * 5.0) * t)) * 0.14
+                    val chordR = (sin(2.0 * PI * (track.rootHz * 4.01) * t) +
+                        0.7 * sin(2.0 * PI * (track.rootHz * 6.0) * t)) * 0.14
+
+                    // Harmonic vocal formant carrier modulated when Vocal Autotune is active
+                    val formantShiftRatio = if (!bypass && vocalMod.enabled) {
+                        Math.pow(2.0, vocalMod.formantShiftSemitones / 12.0)
+                    } else 1.0
+                    val vocalBase = track.rootHz * 4.0 * formantShiftRatio
+                    val vocalVoice = if (!bypass && vocalMod.enabled) {
+                        (sin(2.0 * PI * vocalBase * t) + 0.35 * sin(2.0 * PI * vocalBase * 2.0 * t)) * 0.12
+                    } else {
+                        sin(2.0 * PI * (track.rootHz * 4.0) * t) * 0.05
+                    }
+
+                    val sL = ((kick + subBass + chordL + vocalVoice) * gainScale).coerceIn(-0.92, 0.92)
+                    val sR = ((kick + subBass + chordR + vocalVoice) * gainScale).coerceIn(-0.92, 0.92)
+                    chunk[i] = (sL * Short.MAX_VALUE).toInt().toShort()
+                    chunk[i + 1] = (sR * Short.MAX_VALUE).toInt().toShort()
+                    t += dt
+                }
+                trackOut.write(chunk, 0, chunk.size)
+            }
+            try {
+                trackOut.stop()
+                trackOut.release()
+            } catch (_: Exception) {
+            }
+            if (audioTrack === trackOut) audioTrack = null
+        }
+    }
+
+    private fun stopReferenceMusicPlayer() {
+        musicPlayerJob?.cancel()
+        musicPlayerJob = null
+    }
+
+    private fun dispatchHardwareKey(keyCode: Int) {
         val now = SystemClock.uptimeMillis()
         audioManager?.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
         audioManager?.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    fun sendMediaTransportKey(keyCode: Int) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            toggleMediaPlayPause()
+        } else if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+            nextMediaTrack()
+        } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+            previousMediaTrack()
+        } else {
+            dispatchHardwareKey(keyCode)
+        }
     }
 
     fun adjustHeadUnitVolume(raise: Boolean) {
@@ -225,12 +559,27 @@ class HardwareAudioEngine(
     }
 
     fun applyLiveDspToSession(
+        dspMasterEnabled: Boolean,
         masterGainDb: Float,
         activeChannel: ChannelCalibration,
-        subBoostDb: Float
+        subBoostDb: Float,
+        vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig()
     ) {
+        currentDspMasterEnabled = dspMasterEnabled
+        currentMasterGainDb = masterGainDb
+        currentVocalAutotune = vocalAutotune
+        currentEqProfile = activeChannel.eqBands.map { it.gainDb }
+
         val sessionId = audioTrack?.audioSessionId ?: 0
         try {
+            if (!dspMasterEnabled) {
+                dynamicsProcessing?.enabled = false
+                legacyEqualizer?.enabled = false
+                legacyBassBoost?.enabled = false
+                _dspHardwareApplied.value = false
+                return
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 if (dynamicsProcessing == null) {
                     val config = DynamicsProcessing.Config.Builder(
@@ -249,12 +598,20 @@ class HardwareAudioEngine(
                     }
                 }
                 dynamicsProcessing?.let { dp ->
+                    dp.enabled = true
                     dp.setInputGainAllChannelsTo(masterGainDb.coerceIn(-18f, 12f))
                     activeChannel.eqBands.take(10).forEachIndexed { idx, band ->
+                        val vocalDeEssOffset = if (vocalAutotune.enabled && band.freqHz in 3800f..8500f) {
+                            -(vocalAutotune.deEsserDb * 0.25f)
+                        } else 0f
+                        val vocalAirOffset = if (vocalAutotune.enabled && band.freqHz >= 10000f) {
+                            vocalAutotune.vocalAirGainDb * 0.45f
+                        } else 0f
+                        val effectiveGain = (band.gainDb + vocalDeEssOffset + vocalAirOffset).coerceIn(-15f, 15f)
                         val eqBand = DynamicsProcessing.EqBand(
                             band.enabled,
                             band.freqHz,
-                            band.gainDb.coerceIn(-15f, 15f)
+                            effectiveGain
                         )
                         dp.setPostEqBandAllChannelsTo(idx, eqBand)
                     }
@@ -265,6 +622,7 @@ class HardwareAudioEngine(
                     legacyEqualizer = Equalizer(0, sessionId).apply { enabled = true }
                 }
                 legacyEqualizer?.let { eq ->
+                    eq.enabled = true
                     val numBands = eq.numberOfBands.toInt()
                     val minLv = eq.bandLevelRange[0]
                     val maxLv = eq.bandLevelRange[1]
@@ -277,6 +635,7 @@ class HardwareAudioEngine(
                 if (legacyBassBoost == null) {
                     legacyBassBoost = BassBoost(0, sessionId).apply { enabled = true }
                 }
+                legacyBassBoost?.enabled = true
                 legacyBassBoost?.setStrength((subBoostDb.coerceIn(0f, 10f) * 100f).toInt().toShort())
                 _dspHardwareApplied.value = true
             }
@@ -288,6 +647,10 @@ class HardwareAudioEngine(
 
     fun startTestSignal(mode: SignalGeneratorMode, sampleRateHz: Int = 48000, bufferFrames: Int = 256) {
         stopTestSignal()
+        if (mode != SignalGeneratorMode.OFF) {
+            stopReferenceMusicPlayer()
+            _mediaState.value = _mediaState.value.copy(isPlaying = false)
+        }
         _activeSignalMode.value = mode
         if (mode == SignalGeneratorMode.OFF) return
 
@@ -368,7 +731,7 @@ class HardwareAudioEngine(
                 track.release()
             } catch (_: Exception) {
             }
-            audioTrack = null
+            if (audioTrack === track) audioTrack = null
         }
     }
 
@@ -444,6 +807,7 @@ class HardwareAudioEngine(
                     val dbfs = (20.0 * log10(rms)).toFloat()
                     val splApprox = (dbfs + 104f).coerceIn(28f, 115f)
                     val bins = DspMathEngine.computeFftBins(buffer, sr)
+                    val vocalHz = DspMathEngine.estimateVocalPitchHz(buffer, sr)
                     peakHold = bins.mapIndexed { idx, v -> maxOf(v, peakHold[idx] - 0.35f) }
                     val maxIdx = bins.indices.maxByOrNull { bins[it] } ?: 7
                     val peakHz = defaultRtaFrequencies()[maxIdx]
@@ -461,7 +825,8 @@ class HardwareAudioEngine(
                         liveSplDb = (splApprox * 10f).toInt() / 10f,
                         noiseFloorDb = (dbfs * 10f).toInt() / 10f,
                         noiseAlert = alert,
-                        peakFreqHz = peakHz
+                        peakFreqHz = peakHz,
+                        vocalPitchHz = vocalHz
                     )
                 }
                 delay(45)
@@ -477,14 +842,19 @@ class HardwareAudioEngine(
     fun stopMicRta() {
         micJob?.cancel()
         micJob = null
-        _micTelemetry.value = _micTelemetry.value.copy(isListening = false)
+        _micTelemetry.value = _micTelemetry.value.copy(isListening = false, vocalPitchHz = 0f)
     }
 
     fun release() {
+        visualizerJob?.cancel()
+        stopReferenceMusicPlayer()
         stopTestSignal()
         stopMicRta()
         try {
             audioManager?.unregisterAudioDeviceCallback(deviceCallback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playbackCallback != null) {
+                audioManager?.unregisterAudioPlaybackCallback(playbackCallback)
+            }
             dynamicsProcessing?.release()
             legacyEqualizer?.release()
             legacyBassBoost?.release()

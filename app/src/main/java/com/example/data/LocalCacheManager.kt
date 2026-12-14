@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
 import androidx.room.Database
@@ -61,7 +62,10 @@ data class EngineSettings(
     val darkTheme: Boolean = true,
     val bufferSizeFrames: Int = 128,
     val sampleRateHz: Int = 48000,
-    val cacheBudgetMb: Int = 500
+    val cacheBudgetMb: Int = 500,
+    val geminiApiKey: String = "",
+    val geminiModel: String = "gemini-3.8-flash-lite",
+    val aiRequirePermissionBeforeAction: Boolean = true
 )
 
 class LocalCacheManager(private val context: Context) {
@@ -84,6 +88,20 @@ class LocalCacheManager(private val context: Context) {
         val BUFFER_FRAMES = intPreferencesKey("buffer_frames")
         val SAMPLE_RATE = intPreferencesKey("sample_rate")
         val CACHE_BUDGET_MB = intPreferencesKey("cache_budget_mb")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val AI_REQUIRE_PERMISSION = booleanPreferencesKey("ai_require_permission")
+        val WORKBENCH_STATE_JSON = stringPreferencesKey("workbench_state_json")
+    }
+
+    val workbenchSnapshotJsonFlow: Flow<String?> = context.dspPrefsDataStore.data.map { prefs ->
+        prefs[Keys.WORKBENCH_STATE_JSON]
+    }
+
+    suspend fun saveWorkbenchSnapshotJson(json: String) {
+        context.dspPrefsDataStore.edit { prefs ->
+            prefs[Keys.WORKBENCH_STATE_JSON] = json
+        }
     }
 
     val settingsFlow: Flow<EngineSettings> = context.dspPrefsDataStore.data.map { prefs ->
@@ -91,7 +109,10 @@ class LocalCacheManager(private val context: Context) {
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             bufferSizeFrames = prefs[Keys.BUFFER_FRAMES] ?: 128,
             sampleRateHz = prefs[Keys.SAMPLE_RATE] ?: 48000,
-            cacheBudgetMb = (prefs[Keys.CACHE_BUDGET_MB] ?: 500).coerceIn(50, 500)
+            cacheBudgetMb = (prefs[Keys.CACHE_BUDGET_MB] ?: 500).coerceIn(50, 500),
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY].orEmpty(),
+            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-3.8-flash-lite",
+            aiRequirePermissionBeforeAction = prefs[Keys.AI_REQUIRE_PERMISSION] ?: true
         )
     }
 
@@ -112,6 +133,24 @@ class LocalCacheManager(private val context: Context) {
 
     suspend fun updateCacheBudgetMb(mb: Int) {
         context.dspPrefsDataStore.edit { it[Keys.CACHE_BUDGET_MB] = mb.coerceIn(50, 500) }
+    }
+
+    suspend fun updateGeminiConfig(
+        apiKey: String,
+        model: String,
+        requirePermissionBeforeAction: Boolean
+    ) {
+        context.dspPrefsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_API_KEY] = apiKey.trim()
+            prefs[Keys.GEMINI_MODEL] = model.trim().ifBlank { "gemini-3.8-flash-lite" }
+            prefs[Keys.AI_REQUIRE_PERMISSION] = requirePermissionBeforeAction
+        }
+    }
+
+    suspend fun clearGeminiApiKey() {
+        context.dspPrefsDataStore.edit { prefs ->
+            prefs.remove(Keys.GEMINI_API_KEY)
+        }
     }
 
     suspend fun cacheSweepImpulsePayload(

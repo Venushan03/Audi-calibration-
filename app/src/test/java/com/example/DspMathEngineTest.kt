@@ -45,4 +45,53 @@ class DspMathEngineTest {
         assertEquals(0f, sub.delayMs, 0.01f)
         assertTrue("Closest speaker FL should have positive delay", fl.delayMs > 2.0f)
     }
+
+    @Test
+    fun vocalAutotuneQuantizesPitchToSelectedScale() {
+        val (tunedHz, label) = DspMathEngine.quantizePitchToScale(
+            freqHz = 272.0f, // Slightly sharp above C#4, nearest in C Major is C4 (261.6) or D4 (293.66)
+            key = com.example.model.MusicalNote.C,
+            scale = com.example.model.VocalScale.MAJOR,
+            flexTunePercent = 0f
+        )
+        assertTrue("Expected quantized frequency near C4 or D4, got $tunedHz ($label)", tunedHz > 250f && tunedHz < 305f)
+        assertTrue("Expected note label, got $label", label.startsWith("C") || label.startsWith("D"))
+    }
+
+    @Test
+    fun workbenchSerializerPreservesCalibrationAndMasterBypassState() {
+        val original = com.example.viewmodel.DspWorkbenchState(
+            dspMasterEnabled = false,
+            hasCompletedSpeakerScan = true,
+            visualizerStyle = com.example.model.VisualizerBarStyle.MIRROR_WAVE,
+            masterGainDb = 2.5f,
+            vocalAutotune = com.example.model.VocalAutotuneConfig(
+                enabled = true,
+                keyNote = com.example.model.MusicalNote.F,
+                scale = com.example.model.VocalScale.PENTATONIC,
+                retuneSpeedMs = 12f
+            )
+        ).let { base ->
+            val modChannels = base.channels.map { ch ->
+                if (ch.channel == SpeakerChannel.FRONT_LEFT) {
+                    ch.copy(eqBands = ch.eqBands.mapIndexed { idx, b -> if (idx == 1) b.copy(gainDb = -5.5f) else b })
+                } else ch
+            }
+            base.copy(channels = modChannels)
+        }
+
+        val json = com.example.data.WorkbenchStateSerializer.toJson(original)
+        val restored = com.example.data.WorkbenchStateSerializer.applyFromJson(
+            com.example.viewmodel.DspWorkbenchState(),
+            json
+        )
+
+        assertEquals(false, restored.dspMasterEnabled)
+        assertEquals(true, restored.hasCompletedSpeakerScan)
+        assertEquals(com.example.model.VisualizerBarStyle.MIRROR_WAVE, restored.visualizerStyle)
+        assertEquals(2.5f, restored.masterGainDb, 0.01f)
+        assertEquals(true, restored.vocalAutotune.enabled)
+        assertEquals(com.example.model.MusicalNote.F, restored.vocalAutotune.keyNote)
+        assertEquals(-5.5f, restored.channels.first { it.channel == SpeakerChannel.FRONT_LEFT }.eqBands[1].gainDb, 0.01f)
+    }
 }
