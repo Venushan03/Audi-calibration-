@@ -10,37 +10,44 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.MicExternalOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -59,10 +66,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,7 +83,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.AiAcousticAdvisor
-import com.example.audio.HardwareAudioEngine
+import com.example.audio.ApexTuneEngineHolder
 import com.example.data.CalibrationRepository
 import com.example.data.LocalCacheManager
 import com.example.firebase.configureAppCheck
@@ -83,6 +96,9 @@ import com.example.ui.screens.MasteringVaultScreen
 import com.example.ui.screens.RewAnalyzerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StageConnectScreen
+import com.example.ui.screens.UpscaleScreen
+import com.example.ui.screens.VocalStudioScreen
+import com.example.ui.components.VenushanAnimatedHeader
 import com.example.ui.theme.ApexTuneTheme
 import com.example.ui.theme.NeonCyan
 import com.example.viewmodel.ApexTuneViewModel
@@ -91,9 +107,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 
 enum class StudioTab(
     val route: String,
@@ -105,7 +118,9 @@ enum class StudioTab(
     EQ("parametric_eq", "EQ", Icons.Rounded.Equalizer, Icons.Outlined.Equalizer),
     REW("rew_analyzer", "REW Lab", Icons.Rounded.Analytics, Icons.Outlined.Analytics),
     AI_PILOT("ai_pilot", "AI Pilot", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
-    MASTER("mastering_vault", "Master", Icons.Rounded.Tune, Icons.Outlined.Tune)
+    MASTER("mastering_vault", "Master", Icons.Rounded.Tune, Icons.Outlined.Tune),
+    VOCAL("vocal_studio", "Vocal", Icons.Rounded.MicExternalOn, Icons.Outlined.MicNone),
+    UPSCALE("audio_upscale", "Upscale", Icons.Rounded.HighQuality, Icons.Outlined.HighQuality)
 }
 
 class MainActivity : ComponentActivity() {
@@ -185,12 +200,11 @@ fun ApexTuneStudioHost(
                 val auth = if (firebaseReady) {
                     runCatching { Firebase.auth }.getOrNull()
                 } else null
-                val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 ApexTuneViewModel(
                     appContext = app.applicationContext,
                     repository = CalibrationRepository(db, auth),
                     cacheManager = LocalCacheManager(app),
-                    audioEngine = HardwareAudioEngine(app, engineScope),
+                    audioEngine = ApexTuneEngineHolder.getOrCreate(app),
                     aiAdvisor = AiAcousticAdvisor(),
                     currentUserId = currentUserId
                 )
@@ -210,6 +224,8 @@ fun ApexTuneStudioHost(
     val dspHardwareApplied by viewModel.dspHardwareApplied.collectAsStateWithLifecycle()
     val measuredLatencyMs by viewModel.measuredLatencyMs.collectAsStateWithLifecycle()
     val mediaState by viewModel.mediaState.collectAsStateWithLifecycle()
+    val upscaleActiveSampleRateHz by viewModel.upscaleActiveSampleRateHz.collectAsStateWithLifecycle()
+    val upscaleActiveBitDepth by viewModel.upscaleActiveBitDepth.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val pendingAiPlan by viewModel.pendingAiPlan.collectAsStateWithLifecycle()
     val isPlanningAiControl by viewModel.isPlanningAiControl.collectAsStateWithLifecycle()
@@ -250,6 +266,22 @@ fun ApexTuneStudioHost(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         viewModel.audioEngine.refreshDevices()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(workbench.dspMasterEnabled) {
+        if (workbench.dspMasterEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -353,57 +385,58 @@ fun ApexTuneStudioHost(
                         color = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
                         ) {
-                            Column {
-                                Text(
-                                    text = "APEXTUNE DSP",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = NeonCyan
-                                )
-                                Text(
-                                    text = "${workbench.activeGenre} · ${activeDevice?.transport?.label ?: "Audio Ready"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            VenushanAnimatedHeader(modifier = Modifier.fillMaxWidth())
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                androidx.compose.material3.TextButton(
-                                    onClick = {
-                                        if (currentUserId == null) showOptionalSignInScreen = true
-                                        else currentTab = StudioTab.MASTER
-                                    },
-                                    modifier = Modifier.testTag("header_cloud_status_button")
-                                ) {
-                                    Text(
-                                        text = if (currentUserId != null) "CLOUD" else "LOCAL · SIGN IN",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (currentUserId != null) MaterialTheme.colorScheme.tertiary else NeonCyan
-                                    )
-                                }
                                 Text(
-                                    text = "${measuredLatencyMs}ms",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.tertiary
+                                    text = "APEXTUNE · ${workbench.activeGenre} · ${activeDevice?.transport?.label ?: "Audio Ready"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                IconButton(
-                                    onClick = { showSettingsScreen = true },
-                                    modifier = Modifier.testTag("open_settings_button")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Settings",
-                                        tint = if (engineSettings.geminiApiKey.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            if (currentUserId == null) showOptionalSignInScreen = true
+                                            else currentTab = StudioTab.MASTER
+                                        },
+                                        modifier = Modifier.testTag("header_cloud_status_button")
+                                    ) {
+                                        Text(
+                                            text = if (currentUserId != null) "CLOUD" else "LOCAL · SIGN IN",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (currentUserId != null) MaterialTheme.colorScheme.tertiary else NeonCyan
+                                        )
+                                    }
+                                    Text(
+                                        text = "${measuredLatencyMs}ms",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.tertiary
                                     )
+                                    IconButton(
+                                        onClick = { showSettingsScreen = true },
+                                        modifier = Modifier.testTag("open_settings_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Settings",
+                                            tint = if (engineSettings.geminiApiKey.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -411,30 +444,58 @@ fun ApexTuneStudioHost(
                 },
                 bottomBar = {
                     if (!isWide) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            windowInsets = WindowInsets.navigationBars
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 4.dp
                         ) {
-                            StudioTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label,
-                                            modifier = Modifier.size(22.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StudioTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 54.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { currentTab = tab }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                                            .testTag("nav_tab_${tab.route}"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selected) NeonCyan.copy(alpha = 0.16f) else Color.Transparent)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.label,
+                                                tint = if (selected) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            color = if (selected) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    },
-                                    label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = NeonCyan,
-                                        selectedTextColor = NeonCyan,
-                                        indicatorColor = NeonCyan.copy(alpha = 0.16f)
-                                    ),
-                                    modifier = Modifier.testTag("nav_tab_${tab.route}")
-                                )
+                                    }
+                                }
                             }
                         }
                     }
@@ -541,6 +602,19 @@ fun ApexTuneStudioHost(
                                             onAuthStateChanged()
                                         }
                                     }
+                                )
+                                StudioTab.VOCAL -> VocalStudioScreen(
+                                    workbench = workbench,
+                                    mediaState = mediaState,
+                                    micTelemetry = micTelemetry,
+                                    viewModel = viewModel
+                                )
+                                StudioTab.UPSCALE -> UpscaleScreen(
+                                    workbench = workbench,
+                                    mediaState = mediaState,
+                                    activeSampleRateHz = upscaleActiveSampleRateHz,
+                                    activeBitDepth = upscaleActiveBitDepth,
+                                    viewModel = viewModel
                                 )
                             }
                         }

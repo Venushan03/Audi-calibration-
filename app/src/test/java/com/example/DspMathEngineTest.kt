@@ -94,4 +94,51 @@ class DspMathEngineTest {
         assertEquals(com.example.model.MusicalNote.F, restored.vocalAutotune.keyNote)
         assertEquals(-5.5f, restored.channels.first { it.channel == SpeakerChannel.FRONT_LEFT }.eqBands[1].gainDb, 0.01f)
     }
+
+    @Test
+    fun factoryDefaultsRoundTripPreservesCleanState() {
+        val defaults = com.example.viewmodel.DspWorkbenchState(dspMasterEnabled = true)
+        val serialized = com.example.data.WorkbenchStateSerializer.toJson(defaults)
+        val dirty = com.example.viewmodel.DspWorkbenchState(
+            dspMasterEnabled = false,
+            hasCompletedSpeakerScan = true,
+            masterGainDb = 4.5f,
+            activeGenre = "EDM / Club Bass"
+        )
+        val restored = com.example.data.WorkbenchStateSerializer.applyFromJson(dirty, serialized)
+        assertEquals(true, restored.dspMasterEnabled)
+        assertEquals(false, restored.hasCompletedSpeakerScan)
+        assertEquals(-1.0f, restored.masterGainDb, 0.01f)
+        assertEquals("SQ Competition", restored.activeGenre)
+        assertEquals(0f, restored.channels.first().eqBands.first().gainDb, 0.01f)
+    }
+
+    @Test
+    fun vocalStudioAndUpscaleRoundTrip() {
+        val original = com.example.viewmodel.DspWorkbenchState(
+            vocalStudio = com.example.model.VocalStudioConfig(
+                singerVoiceClarityPercent = 91f,
+                microBeatsClarityPercent = 85f,
+                spatialMode = com.example.model.SpatialEngineMode.AURO_3D,
+                chorusSpatialSpreadPercent = 94f
+            ),
+            upscale = com.example.model.AudioUpscaleConfig(
+                enabled = true,
+                targetFormat = com.example.model.UpscaleFormat.WAV_32_384,
+                hfRestorePercent = 95f
+            )
+        )
+        val raw = com.example.data.WorkbenchStateSerializer.toJson(original)
+        val restored = com.example.data.WorkbenchStateSerializer.applyFromJson(
+            com.example.viewmodel.DspWorkbenchState(),
+            raw
+        )
+        assertEquals(91f, restored.vocalStudio.singerVoiceClarityPercent, 0.01f)
+        assertEquals(85f, restored.vocalStudio.microBeatsClarityPercent, 0.01f)
+        assertEquals(com.example.model.SpatialEngineMode.AURO_3D, restored.vocalStudio.spatialMode)
+        assertEquals(94f, restored.vocalStudio.chorusSpatialSpreadPercent, 0.01f)
+        assertEquals(true, restored.upscale.enabled)
+        assertEquals(com.example.model.UpscaleFormat.WAV_32_384, restored.upscale.targetFormat)
+        assertEquals(95f, restored.upscale.hfRestorePercent, 0.01f)
+    }
 }

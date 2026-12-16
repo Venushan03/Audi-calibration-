@@ -177,6 +177,67 @@ data class VocalAutotuneConfig(
     val vocalAirGainDb: Float = 2.5f
 )
 
+enum class SpatialEngineMode(val label: String, val badge: String, val subtitle: String) {
+    STEREO_PURE("Pure Stereo", "2.0", "Uncolored audiophile L/R imaging"),
+    DOLBY_DIGITAL("Dolby Digital", "AC-3 5.1", "Cinema center vocal lock & enveloping rear surround"),
+    AURO_3D("Auro-3D", "3D Height", "Vertical cabin height layer & realistic overhead bloom"),
+    DTS_X("DTS:X Pro", "DTS:X", "Pinpoint 360° instrument focus & deep LFE authority"),
+    CONCERT_3D("Cabin 3D", "HD-3D", "Expansive live concert depth for music, voice & chorus")
+}
+
+enum class InstrumentFocusMode(val label: String) {
+    BALANCED("Balanced Mix"),
+    MICRO_BEATS("Micro-Beats"),
+    ACOUSTIC_STRINGS("Acoustic & Keys"),
+    LIVE_PERCUSSION("Percussion Snap")
+}
+
+data class VocalStudioConfig(
+    val singerVoiceClarityPercent: Float = 68f,
+    val voicePresenceDb: Float = 3.0f,
+    val voiceWarmthDb: Float = 1.2f,
+    val breathDeEssPercent: Float = 52f,
+    val microBeatsClarityPercent: Float = 72f,
+    val instrumentFocusPercent: Float = 64f,
+    val subBeatPunchPercent: Float = 58f,
+    val instrumentFocusMode: InstrumentFocusMode = InstrumentFocusMode.MICRO_BEATS,
+    val spatialMode: SpatialEngineMode = SpatialEngineMode.DOLBY_DIGITAL,
+    val musicSpatialWidthPercent: Float = 118f,
+    val voiceSpatialLockPercent: Float = 82f,
+    val chorusSpatialSpreadPercent: Float = 76f,
+    val cabinImmersionDepthPercent: Float = 70f
+)
+
+enum class UpscaleFormat(
+    val label: String,
+    val shortBadge: String,
+    val targetSampleRateHz: Int,
+    val targetBitDepth: Int,
+    val bitrateLabel: String
+) {
+    FLAC_24_96("FLAC 24-bit / 96 kHz", "FLAC 96k", 96000, 24, "4,608 kbps Lossless"),
+    FLAC_24_192("FLAC 24-bit / 192 kHz", "FLAC 192k", 192000, 24, "9,216 kbps Master"),
+    WAV_32_192("WAV 32-bit / 192 kHz", "WAV 32F", 192000, 32, "12,288 kbps Studio PCM"),
+    WAV_32_384("WAV 32-bit / 384 kHz DXD", "WAV 384k", 384000, 32, "24,576 kbps Ultra-Master")
+}
+
+enum class OversamplingFilterMode(val label: String, val subtitle: String) {
+    LINEAR_PHASE("Linear Phase", "Zero phase shift across full spectrum"),
+    SINC_128("Sinc-128 Ultra", "Steep brickwall anti-imaging reconstruction"),
+    APODIZING("Apodizing Warm", "Eliminates pre-ringing on crisp transients")
+}
+
+data class AudioUpscaleConfig(
+    val enabled: Boolean = false,
+    val targetFormat: UpscaleFormat = UpscaleFormat.FLAC_24_192,
+    val filterMode: OversamplingFilterMode = OversamplingFilterMode.SINC_128,
+    val hfRestorePercent: Float = 78f,
+    val bitDepthExpandPercent: Float = 84f,
+    val microDetailPercent: Float = 74f,
+    val phaseCoherencePercent: Float = 80f,
+    val outputGainHeadroomDb: Float = 0.0f
+)
+
 enum class SignalGeneratorMode(val label: String) {
     OFF("Off"),
     PINK_NOISE("Pink Noise"),

@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiAcousticAdvisor
+import com.example.audio.DspForegroundService
 import com.example.audio.DspMathEngine
 import com.example.audio.HardwareAudioEngine
 import com.example.audio.LiveMicTelemetry
@@ -22,6 +23,7 @@ import com.example.model.AiConsoleLogEntry
 import com.example.model.AiExecutionPlan
 import com.example.model.AiToolPayload
 import com.example.model.AudioTransport
+import com.example.model.AudioUpscaleConfig
 import com.example.model.CalibrationPreset
 import com.example.model.ChannelCalibration
 import com.example.model.CompressorBand
@@ -34,11 +36,14 @@ import com.example.model.RewMeasurementSnapshot
 import com.example.model.RewPlotMode
 import com.example.model.SaturationMode
 import com.example.model.SignalGeneratorMode
+import com.example.model.SpatialEngineMode
 import com.example.model.SpeakerChannel
 import com.example.model.StoredMeasurement
 import com.example.model.TargetCurveType
+import com.example.model.UpscaleFormat
 import com.example.model.VisualizerBarStyle
 import com.example.model.VocalAutotuneConfig
+import com.example.model.VocalStudioConfig
 import com.example.model.computeTargetCurve
 import com.example.model.default10BandEq
 import com.example.model.defaultChannels
@@ -100,6 +105,8 @@ data class DspWorkbenchState(
     val saturation: HarmonicSaturationConfig = HarmonicSaturationConfig(),
     val limiter: LimiterConfig = LimiterConfig(),
     val vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
+    val vocalStudio: VocalStudioConfig = VocalStudioConfig(),
+    val upscale: AudioUpscaleConfig = AudioUpscaleConfig(),
     val measurement: RewMeasurementSnapshot = RewMeasurementSnapshot(),
     val isScanningSpeakers: Boolean = false,
     val scanningChannelLabel: String = "",
@@ -200,6 +207,8 @@ class ApexTuneViewModel(
     val dspHardwareApplied: StateFlow<Boolean> = audioEngine.dspHardwareApplied
     val measuredLatencyMs: StateFlow<Float> = audioEngine.measuredLatencyMs
     val mediaState: StateFlow<MediaPlayerState> = audioEngine.mediaState
+    val upscaleActiveSampleRateHz: StateFlow<Int> = audioEngine.upscaleActiveSampleRateHz
+    val upscaleActiveBitDepth: StateFlow<Int> = audioEngine.upscaleActiveBitDepth
 
     @Volatile
     private var stateRestored = false
@@ -215,6 +224,13 @@ class ApexTuneViewModel(
                 }
             }
             stateRestored = true
+            val initialPowerOn = _workbench.value.dspMasterEnabled
+            audioEngine.setEnginePowerEnabled(initialPowerOn)
+            if (initialPowerOn) {
+                DspForegroundService.start(appContext)
+            } else {
+                DspForegroundService.stop(appContext)
+            }
             syncLiveHardwareDsp()
 
             _workbench.collectLatest { state ->
@@ -1106,10 +1122,44 @@ class ApexTuneViewModel(
         _workbench.update {
             it.copy(
                 dspMasterEnabled = enabled,
-                statusBanner = if (enabled) "All DSP Settings ON — Calibration Active"
-                else "All DSP Settings OFF (Bypassed) — Calibration Preserved"
+                statusBanner = if (enabled) "App & DSP Engine ON — Active in background"
+                else "App & DSP Engine OFF — Stopped (calibration saved)"
             )
         }
+        audioEngine.setEnginePowerEnabled(enabled)
+        if (enabled) {
+            DspForegroundService.start(appContext)
+            syncLiveHardwareDsp()
+        } else {
+            DspForegroundService.stop(appContext)
+        }
+        persistWorkbenchImmediately()
+    }
+
+    fun resetAllCalibrationToDefaults() {
+        val currentPower = _workbench.value.dspMasterEnabled
+        _aiState.value = AiAnalysisState.Idle
+        _pendingAiPlan.value = null
+        _aiControlError.value = null
+        _workbench.value = DspWorkbenchState(
+            dspMasterEnabled = currentPower,
+            hasCompletedSpeakerScan = false,
+            visualizerStyle = VisualizerBarStyle.LED_BARS,
+            selectedChannel = SpeakerChannel.FRONT_LEFT,
+            channels = defaultChannels(),
+            targetCurve = TargetCurveType.HARMAN_CAR,
+            plotMode = RewPlotMode.FREQ_RESPONSE,
+            sweetSpot = SweetSpotMode.DRIVER,
+            masterGainDb = -1.0f,
+            activeGenre = "SQ Competition",
+            vehicleName = "Sedan 4.1 DSP",
+            compressorBands = defaultMultibandCompressor(),
+            saturation = HarmonicSaturationConfig(),
+            limiter = LimiterConfig(),
+            vocalAutotune = VocalAutotuneConfig(),
+            measurement = RewMeasurementSnapshot(),
+            statusBanner = "All calibration settings reset to factory defaults"
+        )
         syncLiveHardwareDsp()
         persistWorkbenchImmediately()
     }
@@ -1120,18 +1170,43 @@ class ApexTuneViewModel(
     }
 
     fun toggleMediaPlayPause() {
+        if (!_workbench.value.dspMasterEnabled) {
+            _workbench.update { it.copy(statusBanner = "App Engine is OFF — Switch ON above to start audio") }
+            return
+        }
         val s = engineSettings.value
         audioEngine.toggleMediaPlayPause(s.sampleRateHz, s.bufferSizeFrames)
     }
 
     fun nextMediaTrack() {
+        if (!_workbench.value.dspMasterEnabled) {
+            _workbench.update { it.copy(statusBanner = "App Engine is OFF — Switch ON above to start audio") }
+            return
+        }
         val s = engineSettings.value
         audioEngine.nextMediaTrack(s.sampleRateHz, s.bufferSizeFrames)
     }
 
     fun previousMediaTrack() {
+        if (!_workbench.value.dspMasterEnabled) {
+            _workbench.update { it.copy(statusBanner = "App Engine is OFF — Switch ON above to start audio") }
+            return
+        }
         val s = engineSettings.value
         audioEngine.previousMediaTrack(s.sampleRateHz, s.bufferSizeFrames)
+    }
+
+    fun startTestSignal(mode: SignalGeneratorMode) {
+        if (mode == SignalGeneratorMode.OFF) {
+            audioEngine.stopTestSignal()
+            return
+        }
+        if (!_workbench.value.dspMasterEnabled) {
+            _workbench.update { it.copy(statusBanner = "App Engine is OFF — Switch ON above to run test signals") }
+            return
+        }
+        val s = engineSettings.value
+        audioEngine.startTestSignal(mode, s.sampleRateHz, s.bufferSizeFrames)
     }
 
     fun updateVocalAutotune(transform: (VocalAutotuneConfig) -> VocalAutotuneConfig) {
@@ -1192,6 +1267,72 @@ class ApexTuneViewModel(
         persistWorkbenchImmediately()
     }
 
+    fun updateVocalStudio(transform: (VocalStudioConfig) -> VocalStudioConfig) {
+        _workbench.update { it.copy(vocalStudio = transform(it.vocalStudio)) }
+        syncLiveHardwareDsp()
+    }
+
+    fun selectSpatialMode(mode: SpatialEngineMode) {
+        val (musicW, voiceL, chorusS, depth) = when (mode) {
+            SpatialEngineMode.STEREO_PURE -> listOf(100f, 55f, 35f, 30f)
+            SpatialEngineMode.DOLBY_DIGITAL -> listOf(122f, 88f, 78f, 74f)
+            SpatialEngineMode.AURO_3D -> listOf(132f, 84f, 92f, 86f)
+            SpatialEngineMode.DTS_X -> listOf(140f, 90f, 86f, 82f)
+            SpatialEngineMode.CONCERT_3D -> listOf(148f, 78f, 96f, 92f)
+        }
+        _workbench.update {
+            it.copy(
+                vocalStudio = it.vocalStudio.copy(
+                    spatialMode = mode,
+                    musicSpatialWidthPercent = musicW,
+                    voiceSpatialLockPercent = voiceL,
+                    chorusSpatialSpreadPercent = chorusS,
+                    cabinImmersionDepthPercent = depth
+                ),
+                statusBanner = "Spatial Engine: ${mode.label} (${mode.badge}) active"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
+    fun setUpscaleEnabled(enabled: Boolean) {
+        _workbench.update {
+            it.copy(
+                upscale = it.upscale.copy(enabled = enabled),
+                statusBanner = if (enabled) {
+                    "Hi-Res Upscale ON -> ${it.upscale.targetFormat.label}"
+                } else {
+                    "Hi-Res Upscale OFF — Native stream output"
+                }
+            )
+        }
+        syncLiveHardwareDsp()
+        val s = engineSettings.value
+        audioEngine.refreshActivePlayerForUpscale(s.sampleRateHz, s.bufferSizeFrames)
+        persistWorkbenchImmediately()
+    }
+
+    fun selectUpscaleFormat(format: UpscaleFormat) {
+        _workbench.update {
+            it.copy(
+                upscale = it.upscale.copy(targetFormat = format),
+                statusBanner = "Upscale output target set to ${format.label}"
+            )
+        }
+        syncLiveHardwareDsp()
+        if (_workbench.value.upscale.enabled) {
+            val s = engineSettings.value
+            audioEngine.refreshActivePlayerForUpscale(s.sampleRateHz, s.bufferSizeFrames)
+        }
+        persistWorkbenchImmediately()
+    }
+
+    fun updateUpscaleConfig(transform: (AudioUpscaleConfig) -> AudioUpscaleConfig) {
+        _workbench.update { it.copy(upscale = transform(it.upscale)) }
+        syncLiveHardwareDsp()
+    }
+
     fun setDarkTheme(enabled: Boolean) {
         viewModelScope.launch { cacheManager.updateDarkTheme(enabled) }
     }
@@ -1239,13 +1380,16 @@ class ApexTuneViewModel(
             masterGainDb = state.masterGainDb,
             activeChannel = activeCh,
             subBoostDb = subBoost,
-            vocalAutotune = state.vocalAutotune
+            vocalAutotune = state.vocalAutotune,
+            vocalStudio = state.vocalStudio,
+            upscale = state.upscale
         )
     }
 
     override fun onCleared() {
         super.onCleared()
-        audioEngine.release()
+        // Intentionally do NOT release audioEngine here: background DSP & playback
+        // keep running across Activity minimization/recreation until switched OFF in-app.
     }
 }
 

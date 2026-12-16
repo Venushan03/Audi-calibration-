@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
@@ -60,6 +61,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +86,7 @@ import com.example.ui.components.SongVisualizerCanvas
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.NeonAmber
+import com.example.ui.theme.NeonCoralRed
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonLime
 import com.example.ui.theme.NeonMagenta
@@ -115,6 +120,44 @@ fun StageConnectScreen(
         animationSpec = tween(250),
         label = "song_progress"
     )
+
+    var showResetDefaultsDialog by remember { mutableStateOf(false) }
+
+    if (showResetDefaultsDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDefaultsDialog = false },
+            title = { Text("Reset All Calibration Settings?") },
+            text = {
+                Text(
+                    "This restores all speaker EQ bands, crossovers, time alignment delays, compressor bands, harmonic saturation, limiter, and vocal autotune back to factory defaults.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDefaultsDialog = false
+                        viewModel.resetAllCalibrationToDefaults()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonCoralRed,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_reset_defaults_button")
+                ) {
+                    Text("Reset Defaults", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetDefaultsDialog = false },
+                    modifier = Modifier.testTag("cancel_reset_defaults_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (workbench.lastUploadReport != null) {
         AlertDialog(
@@ -158,7 +201,7 @@ fun StageConnectScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 0. Master DSP ALL SETTINGS ON / OFF (A/B Comparison Bypass Without Resetting)
+        // 0. Master App & Background DSP Engine ON/OFF + Dashboard Reset Defaults
         item {
             val activeAccent = if (workbench.dspMasterEnabled) NeonLime else NeonAmber
             StudioCard(accentColor = activeAccent.copy(alpha = 0.55f)) {
@@ -189,16 +232,16 @@ fun StageConnectScreen(
                         }
                         Column {
                             Text(
-                                text = if (workbench.dspMasterEnabled) "All DSP Settings: ON" else "All DSP Settings: OFF (Bypassed)",
+                                text = if (workbench.dspMasterEnabled) "App & DSP Engine: ON" else "App & DSP Engine: OFF",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = activeAccent,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = if (workbench.dspMasterEnabled)
-                                    "EQ, crossovers, delays, saturation & autotune live"
+                                    "Runs in background while minimized • Switch OFF to stop"
                                 else
-                                    "A/B raw sound — your calibrated setup stays saved",
+                                    "Background & audio stopped • Saved setup preserved",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -216,6 +259,31 @@ fun StageConnectScreen(
                         ),
                         modifier = Modifier.testTag("master_dsp_all_settings_switch")
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TelemetryPill(
+                        label = "BG",
+                        value = if (workbench.dspMasterEnabled) "RUNNING" else "STOPPED",
+                        accent = if (workbench.dspMasterEnabled) NeonLime else NeonCoralRed
+                    )
+                    OutlinedButton(
+                        onClick = { showResetDefaultsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = NeonAmber
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, NeonAmber.copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("dashboard_reset_defaults_button")
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Reset Defaults", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -492,10 +560,7 @@ fun StageConnectScreen(
                             val isRunning = activeSignalMode == mode && mode != SignalGeneratorMode.OFF
                             FilterChip(
                                 selected = activeSignalMode == mode,
-                                onClick = {
-                                    if (mode == SignalGeneratorMode.OFF) viewModel.audioEngine.stopTestSignal()
-                                    else viewModel.audioEngine.startTestSignal(mode)
-                                },
+                                onClick = { viewModel.startTestSignal(mode) },
                                 label = { Text(mode.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                                 leadingIcon = if (isRunning) {
                                     { Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp)) }

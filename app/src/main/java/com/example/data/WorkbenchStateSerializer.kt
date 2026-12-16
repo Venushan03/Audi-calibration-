@@ -1,18 +1,24 @@
 package com.example.data
 
+import com.example.model.AudioUpscaleConfig
 import com.example.model.ChannelCalibration
 import com.example.model.CrossoverSlope
 import com.example.model.EqBand
 import com.example.model.FilterType
 import com.example.model.HarmonicSaturationConfig
+import com.example.model.InstrumentFocusMode
 import com.example.model.LimiterConfig
 import com.example.model.MusicalNote
+import com.example.model.OversamplingFilterMode
 import com.example.model.SaturationMode
+import com.example.model.SpatialEngineMode
 import com.example.model.SpeakerChannel
 import com.example.model.TargetCurveType
+import com.example.model.UpscaleFormat
 import com.example.model.VisualizerBarStyle
 import com.example.model.VocalAutotuneConfig
 import com.example.model.VocalScale
+import com.example.model.VocalStudioConfig
 import com.example.model.computeTargetCurve
 import com.example.model.default10BandEq
 import com.example.model.defaultChannels
@@ -84,6 +90,29 @@ object WorkbenchStateSerializer {
         props.setProperty("voc.formantShiftSemitones", state.vocalAutotune.formantShiftSemitones.toString())
         props.setProperty("voc.deEsserDb", state.vocalAutotune.deEsserDb.toString())
         props.setProperty("voc.vocalAirGainDb", state.vocalAutotune.vocalAirGainDb.toString())
+
+        props.setProperty("vstudio.singerClarity", state.vocalStudio.singerVoiceClarityPercent.toString())
+        props.setProperty("vstudio.voicePresenceDb", state.vocalStudio.voicePresenceDb.toString())
+        props.setProperty("vstudio.voiceWarmthDb", state.vocalStudio.voiceWarmthDb.toString())
+        props.setProperty("vstudio.breathDeEss", state.vocalStudio.breathDeEssPercent.toString())
+        props.setProperty("vstudio.microBeats", state.vocalStudio.microBeatsClarityPercent.toString())
+        props.setProperty("vstudio.instrumentFocus", state.vocalStudio.instrumentFocusPercent.toString())
+        props.setProperty("vstudio.subBeatPunch", state.vocalStudio.subBeatPunchPercent.toString())
+        props.setProperty("vstudio.focusMode", state.vocalStudio.instrumentFocusMode.name)
+        props.setProperty("vstudio.spatialMode", state.vocalStudio.spatialMode.name)
+        props.setProperty("vstudio.musicWidth", state.vocalStudio.musicSpatialWidthPercent.toString())
+        props.setProperty("vstudio.voiceLock", state.vocalStudio.voiceSpatialLockPercent.toString())
+        props.setProperty("vstudio.chorusSpread", state.vocalStudio.chorusSpatialSpreadPercent.toString())
+        props.setProperty("vstudio.cabinDepth", state.vocalStudio.cabinImmersionDepthPercent.toString())
+
+        props.setProperty("upscale.enabled", state.upscale.enabled.toString())
+        props.setProperty("upscale.format", state.upscale.targetFormat.name)
+        props.setProperty("upscale.filter", state.upscale.filterMode.name)
+        props.setProperty("upscale.hfRestore", state.upscale.hfRestorePercent.toString())
+        props.setProperty("upscale.bitDepth", state.upscale.bitDepthExpandPercent.toString())
+        props.setProperty("upscale.microDetail", state.upscale.microDetailPercent.toString())
+        props.setProperty("upscale.phaseCoherence", state.upscale.phaseCoherencePercent.toString())
+        props.setProperty("upscale.headroomDb", state.upscale.outputGainHeadroomDb.toString())
 
         val writer = StringWriter()
         props.store(writer, "ApexTuneWorkbench")
@@ -205,6 +234,45 @@ object WorkbenchStateSerializer {
             )
         } else base.vocalAutotune
 
+        val restoredVocalStudio = if (props.getProperty("vstudio.singerClarity") != null) {
+            VocalStudioConfig(
+                singerVoiceClarityPercent = props.getProperty("vstudio.singerClarity")?.toFloatOrNull() ?: 68f,
+                voicePresenceDb = props.getProperty("vstudio.voicePresenceDb")?.toFloatOrNull() ?: 3.0f,
+                voiceWarmthDb = props.getProperty("vstudio.voiceWarmthDb")?.toFloatOrNull() ?: 1.2f,
+                breathDeEssPercent = props.getProperty("vstudio.breathDeEss")?.toFloatOrNull() ?: 52f,
+                microBeatsClarityPercent = props.getProperty("vstudio.microBeats")?.toFloatOrNull() ?: 72f,
+                instrumentFocusPercent = props.getProperty("vstudio.instrumentFocus")?.toFloatOrNull() ?: 64f,
+                subBeatPunchPercent = props.getProperty("vstudio.subBeatPunch")?.toFloatOrNull() ?: 58f,
+                instrumentFocusMode = InstrumentFocusMode.entries.firstOrNull {
+                    it.name == props.getProperty("vstudio.focusMode")
+                } ?: InstrumentFocusMode.MICRO_BEATS,
+                spatialMode = SpatialEngineMode.entries.firstOrNull {
+                    it.name == props.getProperty("vstudio.spatialMode")
+                } ?: SpatialEngineMode.DOLBY_DIGITAL,
+                musicSpatialWidthPercent = props.getProperty("vstudio.musicWidth")?.toFloatOrNull() ?: 118f,
+                voiceSpatialLockPercent = props.getProperty("vstudio.voiceLock")?.toFloatOrNull() ?: 82f,
+                chorusSpatialSpreadPercent = props.getProperty("vstudio.chorusSpread")?.toFloatOrNull() ?: 76f,
+                cabinImmersionDepthPercent = props.getProperty("vstudio.cabinDepth")?.toFloatOrNull() ?: 70f
+            )
+        } else base.vocalStudio
+
+        val restoredUpscale = if (props.getProperty("upscale.enabled") != null) {
+            AudioUpscaleConfig(
+                enabled = props.getProperty("upscale.enabled")?.toBooleanStrictOrNull() ?: false,
+                targetFormat = UpscaleFormat.entries.firstOrNull {
+                    it.name == props.getProperty("upscale.format")
+                } ?: UpscaleFormat.FLAC_24_192,
+                filterMode = OversamplingFilterMode.entries.firstOrNull {
+                    it.name == props.getProperty("upscale.filter")
+                } ?: OversamplingFilterMode.SINC_128,
+                hfRestorePercent = props.getProperty("upscale.hfRestore")?.toFloatOrNull() ?: 78f,
+                bitDepthExpandPercent = props.getProperty("upscale.bitDepth")?.toFloatOrNull() ?: 84f,
+                microDetailPercent = props.getProperty("upscale.microDetail")?.toFloatOrNull() ?: 74f,
+                phaseCoherencePercent = props.getProperty("upscale.phaseCoherence")?.toFloatOrNull() ?: 80f,
+                outputGainHeadroomDb = props.getProperty("upscale.headroomDb")?.toFloatOrNull() ?: 0f
+            )
+        } else base.upscale
+
         return base.copy(
             dspMasterEnabled = dspMasterEnabled,
             hasCompletedSpeakerScan = hasCompletedScan,
@@ -220,6 +288,8 @@ object WorkbenchStateSerializer {
             saturation = restoredSat,
             limiter = restoredLim,
             vocalAutotune = restoredVocal,
+            vocalStudio = restoredVocalStudio,
+            upscale = restoredUpscale,
             measurement = base.measurement.copy(
                 targetDb = computeTargetCurve(targetCurve),
                 detectedSpeakers = restoredChannels.count { it.detected },
