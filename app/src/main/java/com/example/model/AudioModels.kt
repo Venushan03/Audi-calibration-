@@ -238,6 +238,35 @@ data class AudioUpscaleConfig(
     val outputGainHeadroomDb: Float = 0.0f
 )
 
+enum class LoudnessTarget(val label: String, val targetLufs: Float) {
+    AUDIOPHILE_16("-16 LUFS SQ", -16f),
+    STREAMING_14("-14 LUFS Stream", -14f),
+    CAR_CLUB_11("-11 LUFS Car", -11f),
+    COMPETITION_9("-9 LUFS SPL", -9f)
+}
+
+data class StudioPluginRackConfig(
+    val rackEnabled: Boolean = true,
+    val pultecEnabled: Boolean = true,
+    val pultecSubBoostDb: Float = 2.4f,
+    val pultecTightenDb: Float = 1.6f,
+    val pultecSilkAirDb: Float = 2.2f,
+    val exciterEnabled: Boolean = true,
+    val exciterAirPercent: Float = 54f,
+    val exciterSubBodyPercent: Float = 48f,
+    val imagerEnabled: Boolean = true,
+    val imagerMonoBassHz: Float = 95f,
+    val imagerSideWidthPercent: Float = 116f,
+    val imagerMidFocusDb: Float = 1.0f,
+    val transientEnabled: Boolean = true,
+    val transientAttackPercent: Float = 38f,
+    val transientSustainPercent: Float = 14f,
+    val clarityMaximizerEnabled: Boolean = true,
+    val deMudCutDb: Float = 2.2f,
+    val deHarshCutDb: Float = 1.5f,
+    val loudnessTarget: LoudnessTarget = LoudnessTarget.CAR_CLUB_11
+)
+
 enum class SignalGeneratorMode(val label: String) {
     OFF("Off"),
     PINK_NOISE("Pink Noise"),

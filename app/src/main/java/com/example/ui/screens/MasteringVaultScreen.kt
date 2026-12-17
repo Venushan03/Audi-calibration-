@@ -57,18 +57,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.audio.DspMathEngine
-import com.example.audio.LiveMicTelemetry
 import com.example.audio.MediaPlayerState
+import com.example.audio.StudioMasterTelemetry
 import com.example.data.EngineSettings
 import com.example.model.CalibrationPreset
 import com.example.model.SaturationMode
-import com.example.ui.auth.OptionalCloudSyncCard
 import com.example.ui.components.HarmonicOvertoneCanvas
 import com.example.ui.components.ProFaderBar
 import com.example.ui.components.ProRotaryKnob
 import com.example.ui.components.StudioCard
+import com.example.ui.components.StudioPluginRackSection
 import com.example.ui.components.TelemetryPill
-import com.example.ui.components.VocalAutotuneStudioCard
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonLime
@@ -86,13 +85,10 @@ fun MasteringVaultScreen(
     cacheUsedBytes: Long,
     measuredLatencyMs: Float,
     mediaState: MediaPlayerState,
-    micTelemetry: LiveMicTelemetry,
-    userEmail: String?,
+    studioTelemetry: StudioMasterTelemetry,
     viewModel: ApexTuneViewModel,
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
-    onAuthSuccess: () -> Unit,
-    onSignOut: () -> Unit
+    onImportBackup: () -> Unit
 ) {
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("${workbench.activeGenre} Custom") }
@@ -100,11 +96,6 @@ fun MasteringVaultScreen(
 
     val harmonics = remember(workbench.saturation) {
         DspMathEngine.computeHarmonicProfile(workbench.saturation)
-    }
-    val liveVocalPitchHz = if (micTelemetry.isListening && micTelemetry.vocalPitchHz > 40f) {
-        micTelemetry.vocalPitchHz
-    } else {
-        mediaState.simulatedVocalHz
     }
 
     if (showSaveDialog) {
@@ -137,7 +128,7 @@ fun MasteringVaultScreen(
                     },
                     modifier = Modifier.testTag("confirm_save_preset_button")
                 ) {
-                    Text(if (viewModel.isCloudSignedIn) "Save to Cloud" else "Save Locally")
+                    Text("Save Preset")
                 }
             },
             dismissButton = {
@@ -161,13 +152,14 @@ fun MasteringVaultScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Vocal Autotune Pro Tools Workstation
+        // 1. Pro Studio Audio Improvement Plugins Rack (Pultec, Exciter, M/S Imager, Transient Shaper, LUFS Maximizer)
         item {
-            VocalAutotuneStudioCard(
-                config = workbench.vocalAutotune,
-                livePitchHz = liveVocalPitchHz,
-                onUpdateConfig = { viewModel.updateVocalAutotune(it) },
-                onApplyPreset = { viewModel.applyVocalAutotunePreset(it) }
+            StudioPluginRackSection(
+                pluginRack = workbench.pluginRack,
+                telemetry = studioTelemetry,
+                isPlaying = mediaState.isPlaying || mediaState.isExternalAudioActive,
+                onToggleRack = { viewModel.togglePluginRackMaster(it) },
+                onUpdateRack = { viewModel.updatePluginRack(it) }
             )
         }
 
@@ -542,13 +534,6 @@ fun MasteringVaultScreen(
                         Text("Clear Cache")
                     }
                 }
-
-                OptionalCloudSyncCard(
-                    isSignedIn = viewModel.isCloudSignedIn,
-                    userEmail = userEmail,
-                    onAuthSuccess = onAuthSuccess,
-                    onSignOut = onSignOut
-                )
             }
         }
     }

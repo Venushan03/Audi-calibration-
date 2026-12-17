@@ -60,7 +60,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.EngineSettings
-import com.example.ui.auth.OptionalCloudSyncCard
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.NeonAmber
@@ -76,10 +75,7 @@ fun SettingsScreen(
     cacheUsedBytes: Long,
     measuredLatencyMs: Float,
     apiKeyTestStatus: String?,
-    userEmail: String?,
     viewModel: ApexTuneViewModel,
-    onAuthSuccess: () -> Unit,
-    onSignOut: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -397,16 +393,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-
-            // 4. Optional Cloud Sync
-            item {
-                OptionalCloudSyncCard(
-                    isSignedIn = viewModel.isCloudSignedIn,
-                    userEmail = userEmail,
-                    onAuthSuccess = onAuthSuccess,
-                    onSignOut = onSignOut
-                )
             }
         }
     }

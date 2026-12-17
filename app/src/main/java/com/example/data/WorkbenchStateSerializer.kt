@@ -8,11 +8,13 @@ import com.example.model.FilterType
 import com.example.model.HarmonicSaturationConfig
 import com.example.model.InstrumentFocusMode
 import com.example.model.LimiterConfig
+import com.example.model.LoudnessTarget
 import com.example.model.MusicalNote
 import com.example.model.OversamplingFilterMode
 import com.example.model.SaturationMode
 import com.example.model.SpatialEngineMode
 import com.example.model.SpeakerChannel
+import com.example.model.StudioPluginRackConfig
 import com.example.model.TargetCurveType
 import com.example.model.UpscaleFormat
 import com.example.model.VisualizerBarStyle
@@ -113,6 +115,26 @@ object WorkbenchStateSerializer {
         props.setProperty("upscale.microDetail", state.upscale.microDetailPercent.toString())
         props.setProperty("upscale.phaseCoherence", state.upscale.phaseCoherencePercent.toString())
         props.setProperty("upscale.headroomDb", state.upscale.outputGainHeadroomDb.toString())
+
+        props.setProperty("rack.enabled", state.pluginRack.rackEnabled.toString())
+        props.setProperty("rack.pultecEnabled", state.pluginRack.pultecEnabled.toString())
+        props.setProperty("rack.pultecSubBoost", state.pluginRack.pultecSubBoostDb.toString())
+        props.setProperty("rack.pultecTighten", state.pluginRack.pultecTightenDb.toString())
+        props.setProperty("rack.pultecSilkAir", state.pluginRack.pultecSilkAirDb.toString())
+        props.setProperty("rack.exciterEnabled", state.pluginRack.exciterEnabled.toString())
+        props.setProperty("rack.exciterAir", state.pluginRack.exciterAirPercent.toString())
+        props.setProperty("rack.exciterSubBody", state.pluginRack.exciterSubBodyPercent.toString())
+        props.setProperty("rack.imagerEnabled", state.pluginRack.imagerEnabled.toString())
+        props.setProperty("rack.imagerMonoBass", state.pluginRack.imagerMonoBassHz.toString())
+        props.setProperty("rack.imagerSideWidth", state.pluginRack.imagerSideWidthPercent.toString())
+        props.setProperty("rack.imagerMidFocus", state.pluginRack.imagerMidFocusDb.toString())
+        props.setProperty("rack.transientEnabled", state.pluginRack.transientEnabled.toString())
+        props.setProperty("rack.transientAttack", state.pluginRack.transientAttackPercent.toString())
+        props.setProperty("rack.transientSustain", state.pluginRack.transientSustainPercent.toString())
+        props.setProperty("rack.clarityEnabled", state.pluginRack.clarityMaximizerEnabled.toString())
+        props.setProperty("rack.deMud", state.pluginRack.deMudCutDb.toString())
+        props.setProperty("rack.deHarsh", state.pluginRack.deHarshCutDb.toString())
+        props.setProperty("rack.loudness", state.pluginRack.loudnessTarget.name)
 
         val writer = StringWriter()
         props.store(writer, "ApexTuneWorkbench")
@@ -273,6 +295,32 @@ object WorkbenchStateSerializer {
             )
         } else base.upscale
 
+        val restoredRack = if (props.getProperty("rack.enabled") != null) {
+            StudioPluginRackConfig(
+                rackEnabled = props.getProperty("rack.enabled")?.toBooleanStrictOrNull() ?: true,
+                pultecEnabled = props.getProperty("rack.pultecEnabled")?.toBooleanStrictOrNull() ?: true,
+                pultecSubBoostDb = props.getProperty("rack.pultecSubBoost")?.toFloatOrNull() ?: 2.4f,
+                pultecTightenDb = props.getProperty("rack.pultecTighten")?.toFloatOrNull() ?: 1.6f,
+                pultecSilkAirDb = props.getProperty("rack.pultecSilkAir")?.toFloatOrNull() ?: 2.2f,
+                exciterEnabled = props.getProperty("rack.exciterEnabled")?.toBooleanStrictOrNull() ?: true,
+                exciterAirPercent = props.getProperty("rack.exciterAir")?.toFloatOrNull() ?: 54f,
+                exciterSubBodyPercent = props.getProperty("rack.exciterSubBody")?.toFloatOrNull() ?: 48f,
+                imagerEnabled = props.getProperty("rack.imagerEnabled")?.toBooleanStrictOrNull() ?: true,
+                imagerMonoBassHz = props.getProperty("rack.imagerMonoBass")?.toFloatOrNull() ?: 95f,
+                imagerSideWidthPercent = props.getProperty("rack.imagerSideWidth")?.toFloatOrNull() ?: 116f,
+                imagerMidFocusDb = props.getProperty("rack.imagerMidFocus")?.toFloatOrNull() ?: 1.0f,
+                transientEnabled = props.getProperty("rack.transientEnabled")?.toBooleanStrictOrNull() ?: true,
+                transientAttackPercent = props.getProperty("rack.transientAttack")?.toFloatOrNull() ?: 38f,
+                transientSustainPercent = props.getProperty("rack.transientSustain")?.toFloatOrNull() ?: 14f,
+                clarityMaximizerEnabled = props.getProperty("rack.clarityEnabled")?.toBooleanStrictOrNull() ?: true,
+                deMudCutDb = props.getProperty("rack.deMud")?.toFloatOrNull() ?: 2.2f,
+                deHarshCutDb = props.getProperty("rack.deHarsh")?.toFloatOrNull() ?: 1.5f,
+                loudnessTarget = LoudnessTarget.entries.firstOrNull {
+                    it.name == props.getProperty("rack.loudness")
+                } ?: LoudnessTarget.CAR_CLUB_11
+            )
+        } else base.pluginRack
+
         return base.copy(
             dspMasterEnabled = dspMasterEnabled,
             hasCompletedSpeakerScan = hasCompletedScan,
@@ -290,6 +338,7 @@ object WorkbenchStateSerializer {
             vocalAutotune = restoredVocal,
             vocalStudio = restoredVocalStudio,
             upscale = restoredUpscale,
+            pluginRack = restoredRack,
             measurement = base.measurement.copy(
                 targetDb = computeTargetCurve(targetCurve),
                 detectedSpeakers = restoredChannels.count { it.detected },

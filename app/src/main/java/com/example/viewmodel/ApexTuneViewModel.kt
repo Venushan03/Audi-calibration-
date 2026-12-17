@@ -13,6 +13,7 @@ import com.example.audio.DspMathEngine
 import com.example.audio.HardwareAudioEngine
 import com.example.audio.LiveMicTelemetry
 import com.example.audio.MediaPlayerState
+import com.example.audio.StudioMasterTelemetry
 import com.example.data.CachedSweepEntity
 import com.example.data.CalibrationRepository
 import com.example.data.EngineSettings
@@ -39,6 +40,7 @@ import com.example.model.SignalGeneratorMode
 import com.example.model.SpatialEngineMode
 import com.example.model.SpeakerChannel
 import com.example.model.StoredMeasurement
+import com.example.model.StudioPluginRackConfig
 import com.example.model.TargetCurveType
 import com.example.model.UpscaleFormat
 import com.example.model.VisualizerBarStyle
@@ -107,6 +109,7 @@ data class DspWorkbenchState(
     val vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
     val vocalStudio: VocalStudioConfig = VocalStudioConfig(),
     val upscale: AudioUpscaleConfig = AudioUpscaleConfig(),
+    val pluginRack: StudioPluginRackConfig = StudioPluginRackConfig(),
     val measurement: RewMeasurementSnapshot = RewMeasurementSnapshot(),
     val isScanningSpeakers: Boolean = false,
     val scanningChannelLabel: String = "",
@@ -209,6 +212,7 @@ class ApexTuneViewModel(
     val mediaState: StateFlow<MediaPlayerState> = audioEngine.mediaState
     val upscaleActiveSampleRateHz: StateFlow<Int> = audioEngine.upscaleActiveSampleRateHz
     val upscaleActiveBitDepth: StateFlow<Int> = audioEngine.upscaleActiveBitDepth
+    val studioTelemetry: StateFlow<StudioMasterTelemetry> = audioEngine.studioTelemetry
 
     @Volatile
     private var stateRestored = false
@@ -1333,6 +1337,22 @@ class ApexTuneViewModel(
         syncLiveHardwareDsp()
     }
 
+    fun updatePluginRack(transform: (StudioPluginRackConfig) -> StudioPluginRackConfig) {
+        _workbench.update { it.copy(pluginRack = transform(it.pluginRack)) }
+        syncLiveHardwareDsp()
+    }
+
+    fun togglePluginRackMaster(enabled: Boolean) {
+        _workbench.update {
+            it.copy(
+                pluginRack = it.pluginRack.copy(rackEnabled = enabled),
+                statusBanner = if (enabled) "Studio Plugin Chain ON" else "Studio Plugin Chain Bypassed (OFF)"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
     fun setDarkTheme(enabled: Boolean) {
         viewModelScope.launch { cacheManager.updateDarkTheme(enabled) }
     }
@@ -1382,7 +1402,8 @@ class ApexTuneViewModel(
             subBoostDb = subBoost,
             vocalAutotune = state.vocalAutotune,
             vocalStudio = state.vocalStudio,
-            upscale = state.upscale
+            upscale = state.upscale,
+            pluginRack = state.pluginRack
         )
     }
 

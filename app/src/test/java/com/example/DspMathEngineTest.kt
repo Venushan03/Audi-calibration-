@@ -141,4 +141,40 @@ class DspMathEngineTest {
         assertEquals(com.example.model.UpscaleFormat.WAV_32_384, restored.upscale.targetFormat)
         assertEquals(95f, restored.upscale.hfRestorePercent, 0.01f)
     }
+
+    @Test
+    fun studioPluginRackRoundTrip() {
+        val original = com.example.viewmodel.DspWorkbenchState(
+            pluginRack = com.example.model.StudioPluginRackConfig(
+                rackEnabled = true,
+                pultecEnabled = false,
+                pultecSubBoostDb = 4.2f,
+                exciterEnabled = true,
+                exciterAirPercent = 76f,
+                imagerEnabled = true,
+                imagerMonoBassHz = 120f,
+                imagerSideWidthPercent = 132f,
+                transientEnabled = true,
+                transientAttackPercent = 52f,
+                clarityMaximizerEnabled = false,
+                deMudCutDb = 3.4f,
+                loudnessTarget = com.example.model.LoudnessTarget.AUDIOPHILE_16
+            )
+        )
+        val raw = com.example.data.WorkbenchStateSerializer.toJson(original)
+        val restored = com.example.data.WorkbenchStateSerializer.applyFromJson(
+            com.example.viewmodel.DspWorkbenchState(),
+            raw
+        )
+        assertEquals(true, restored.pluginRack.rackEnabled)
+        assertEquals(false, restored.pluginRack.pultecEnabled)
+        assertEquals(4.2f, restored.pluginRack.pultecSubBoostDb, 0.01f)
+        assertEquals(76f, restored.pluginRack.exciterAirPercent, 0.01f)
+        assertEquals(120f, restored.pluginRack.imagerMonoBassHz, 0.01f)
+        assertEquals(132f, restored.pluginRack.imagerSideWidthPercent, 0.01f)
+        assertEquals(52f, restored.pluginRack.transientAttackPercent, 0.01f)
+        assertEquals(false, restored.pluginRack.clarityMaximizerEnabled)
+        assertEquals(3.4f, restored.pluginRack.deMudCutDb, 0.01f)
+        assertEquals(com.example.model.LoudnessTarget.AUDIOPHILE_16, restored.pluginRack.loudnessTarget)
+    }
 }

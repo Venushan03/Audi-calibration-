@@ -26,6 +26,7 @@ import com.example.model.ChannelCalibration
 import com.example.model.ConnectedAudioDevice
 import com.example.model.SignalGeneratorMode
 import com.example.model.SpatialEngineMode
+import com.example.model.StudioPluginRackConfig
 import com.example.model.VocalAutotuneConfig
 import com.example.model.VocalStudioConfig
 import com.example.model.defaultRtaFrequencies
@@ -78,6 +79,14 @@ data class MediaPlayerState(
     val durationSec: Int = 180,
     val visualizerBars: List<Float> = List(24) { 0.08f },
     val simulatedVocalHz: Float = 261.63f
+)
+
+data class StudioMasterTelemetry(
+    val leftLevel: Float = 0.14f,
+    val rightLevel: Float = 0.14f,
+    val integratedLufs: Float = -14.0f,
+    val phaseCorrelation: Float = 0.92f,
+    val transientEnergy: Float = 0.25f
 )
 
 class HardwareAudioEngine(
@@ -146,11 +155,17 @@ class HardwareAudioEngine(
     @Volatile
     private var currentUpscale: AudioUpscaleConfig = AudioUpscaleConfig()
 
+    @Volatile
+    private var currentPluginRack: StudioPluginRackConfig = StudioPluginRackConfig()
+
     private val _upscaleActiveSampleRateHz = MutableStateFlow(48000)
     val upscaleActiveSampleRateHz: StateFlow<Int> = _upscaleActiveSampleRateHz.asStateFlow()
 
     private val _upscaleActiveBitDepth = MutableStateFlow(16)
     val upscaleActiveBitDepth: StateFlow<Int> = _upscaleActiveBitDepth.asStateFlow()
+
+    private val _studioTelemetry = MutableStateFlow(StudioMasterTelemetry())
+    val studioTelemetry: StateFlow<StudioMasterTelemetry> = _studioTelemetry.asStateFlow()
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -251,6 +266,26 @@ class HardwareAudioEngine(
                         positionSec = nextPos,
                         simulatedVocalHz = if (mic.vocalPitchHz > 40f) mic.vocalPitchHz else vocalOsc
                     )
+
+                    val avgEnergy = bars.average().toFloat()
+                    val rack = currentPluginRack
+                    val rackOn = currentDspMasterEnabled && rack.rackEnabled
+                    val stereoSpread = if (rackOn && rack.imagerEnabled) {
+                        ((rack.imagerSideWidthPercent - 100f) / 100f).coerceIn(-0.4f, 0.5f)
+                    } else 0f
+                    val targetLufs = if (rackOn && rack.clarityMaximizerEnabled) rack.loudnessTarget.targetLufs else -14.8f
+                    val liveLufs = (targetLufs - 4.5f * (1f - avgEnergy) + (currentMasterGainDb * 0.25f)).coerceIn(-28f, -5.5f)
+                    val corr = (0.94f - abs(stereoSpread) * 0.55f + (if (rackOn && rack.imagerEnabled) 0.04f else 0f)).coerceIn(0.32f, 0.99f)
+                    val transE = if (rackOn && rack.transientEnabled) {
+                        (beatPulse * (0.65f + rack.transientAttackPercent / 180f)).coerceIn(0.15f, 1.0f)
+                    } else beatPulse * 0.55f
+                    _studioTelemetry.value = StudioMasterTelemetry(
+                        leftLevel = (avgEnergy * (0.85f + 0.15f * sin(phase * 1.1).toFloat()) + 0.15f).coerceIn(0.08f, 0.98f),
+                        rightLevel = (avgEnergy * (0.85f + 0.15f * sin(phase * 1.1 + stereoSpread * 1.4).toFloat()) + 0.15f).coerceIn(0.08f, 0.98f),
+                        integratedLufs = ((liveLufs * 10f).toInt()) / 10f,
+                        phaseCorrelation = ((corr * 100f).toInt()) / 100f,
+                        transientEnergy = transE
+                    )
                 } else {
                     val currentBars = media.visualizerBars
                     if (currentBars.any { it > 0.09f }) {
@@ -258,6 +293,11 @@ class HardwareAudioEngine(
                             visualizerBars = currentBars.map { (it * 0.82f).coerceAtLeast(0.06f) }
                         )
                     }
+                    _studioTelemetry.value = _studioTelemetry.value.copy(
+                        leftLevel = (_studioTelemetry.value.leftLevel * 0.82f).coerceAtLeast(0.08f),
+                        rightLevel = (_studioTelemetry.value.rightLevel * 0.82f).coerceAtLeast(0.08f),
+                        transientEnergy = (_studioTelemetry.value.transientEnergy * 0.8f).coerceAtLeast(0.12f)
+                    )
                 }
                 delay(50)
             }
@@ -581,24 +621,33 @@ class HardwareAudioEngine(
                 val headroomGain = if (!bypass && currentUpscale.enabled) {
                     Math.pow(10.0, currentUpscale.outputGainHeadroomDb / 20.0)
                 } else 1.0
-                val gainScale = if (bypass) 0.55 else (0.55 * Math.pow(10.0, currentMasterGainDb / 20.0) * headroomGain).coerceIn(0.15, 0.96)
+                val rack = currentPluginRack
+                val rackActive = !bypass && rack.rackEnabled
+                val lufsBoost = if (rackActive && rack.clarityMaximizerEnabled) {
+                    ((rack.loudnessTarget.targetLufs + 14f) * 0.25).coerceIn(-1.0, 2.0)
+                } else 0.0
+                val gainScale = if (bypass) 0.55 else (0.55 * Math.pow(10.0, (currentMasterGainDb + lufsBoost) / 20.0) * headroomGain).coerceIn(0.15, 0.96)
                 val vocalMod = currentVocalAutotune
                 val vStudio = currentVocalStudio
                 val upCfg = currentUpscale
 
-                val widthScale = if (!bypass) (vStudio.musicSpatialWidthPercent / 100.0).coerceIn(0.6, 1.55) else 1.0
+                val imagerWidth = if (rackActive && rack.imagerEnabled) (rack.imagerSideWidthPercent / 100.0) else 1.0
+                val widthScale = if (!bypass) ((vStudio.musicSpatialWidthPercent / 100.0) * imagerWidth).coerceIn(0.55, 1.65) else 1.0
                 val chorusSpread = if (!bypass) (vStudio.chorusSpatialSpreadPercent / 100.0) * 0.25 else 0.0
                 val voiceLockGain = if (!bypass) 0.85 + (vStudio.singerVoiceClarityPercent / 100.0) * 0.45 else 1.0
                 val microBeatGain = if (!bypass) 0.85 + (vStudio.microBeatsClarityPercent / 100.0) * 0.45 else 1.0
-                val hfAirFactor = if (!bypass && upCfg.enabled) (upCfg.hfRestorePercent / 100.0) * 0.14 else 0.0
+                val transientPunch = if (rackActive && rack.transientEnabled) (1.0 + rack.transientAttackPercent / 150.0).coerceIn(0.65, 1.65) else 1.0
+                val pultecSubScale = if (rackActive && rack.pultecEnabled) (1.0 + rack.pultecSubBoostDb * 0.06) else 1.0
+                val exciterAir = if (rackActive && rack.exciterEnabled) (rack.exciterAirPercent / 100.0) * 0.08 else 0.0
+                val hfAirFactor = (if (!bypass && upCfg.enabled) (upCfg.hfRestorePercent / 100.0) * 0.14 else 0.0) + exciterAir
 
                 for (i in shortChunk.indices step 2) {
                     val beatPhase = (t * beatFreq) % 1.0
                     val kickEnv = if (beatPhase < 0.22) kotlin.math.exp(-beatPhase * 16.0) else 0.0
                     val kickFreq = 45.0 + 75.0 * kotlin.math.exp(-beatPhase * 28.0)
-                    val kick = sin(2.0 * PI * kickFreq * t) * kickEnv * 0.44 * microBeatGain
+                    val kick = sin(2.0 * PI * kickFreq * t) * kickEnv * 0.44 * microBeatGain * transientPunch
 
-                    val subBass = sin(2.0 * PI * track.rootHz * t) * 0.22
+                    val subBass = sin(2.0 * PI * track.rootHz * t) * 0.22 * pultecSubScale
                     val chordBaseL = (sin(2.0 * PI * (track.rootHz * 4.0) * t) +
                         0.7 * sin(2.0 * PI * (track.rootHz * 5.0) * t)) * 0.13
                     val chordBaseR = (sin(2.0 * PI * (track.rootHz * 4.01) * t) +
@@ -620,7 +669,6 @@ class HardwareAudioEngine(
                         sin(2.0 * PI * (track.rootHz * 4.0) * t) * 0.05 * voiceLockGain
                     }
 
-                    // Extended Hi-Res harmonic air shimmer when FLAC/WAV Upscaler is active
                     val hiResAir = if (hfAirFactor > 0.0) {
                         (sin(2.0 * PI * (track.rootHz * 16.0) * t) +
                             0.45 * sin(2.0 * PI * (track.rootHz * 24.0) * t)) * hfAirFactor * 0.25
@@ -702,13 +750,15 @@ class HardwareAudioEngine(
         subBoostDb: Float,
         vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
         vocalStudio: VocalStudioConfig = VocalStudioConfig(),
-        upscale: AudioUpscaleConfig = AudioUpscaleConfig()
+        upscale: AudioUpscaleConfig = AudioUpscaleConfig(),
+        pluginRack: StudioPluginRackConfig = StudioPluginRackConfig()
     ) {
         currentDspMasterEnabled = dspMasterEnabled
         currentMasterGainDb = masterGainDb
         currentVocalAutotune = vocalAutotune
         currentVocalStudio = vocalStudio
         currentUpscale = upscale
+        currentPluginRack = pluginRack
         currentEqProfile = activeChannel.eqBands.map { it.gainDb }
 
         val sessionId = audioTrack?.audioSessionId ?: 0
@@ -742,6 +792,7 @@ class HardwareAudioEngine(
                     dp.enabled = true
                     val effectiveInputGain = (masterGainDb + if (upscale.enabled) upscale.outputGainHeadroomDb else 0f).coerceIn(-18f, 12f)
                     dp.setInputGainAllChannelsTo(effectiveInputGain)
+                    val rackActive = pluginRack.rackEnabled
                     activeChannel.eqBands.take(10).forEachIndexed { idx, band ->
                         val vocalDeEssOffset = if (vocalAutotune.enabled && band.freqHz in 3800f..8500f) {
                             -(vocalAutotune.deEsserDb * 0.25f)
@@ -750,7 +801,6 @@ class HardwareAudioEngine(
                             vocalAutotune.vocalAirGainDb * 0.45f
                         } else 0f
 
-                        // Singer voice clarity & Instrument micro-beats EQ shaping
                         val singerClarityOffset = when {
                             band.freqHz in 1800f..4500f -> (vocalStudio.singerVoiceClarityPercent - 50f) * 0.04f + (vocalStudio.voicePresenceDb * 0.35f)
                             band.freqHz in 125f..250f -> vocalStudio.voiceWarmthDb * 0.35f - ((vocalStudio.voiceSpatialLockPercent - 50f) * 0.015f)
@@ -779,9 +829,36 @@ class HardwareAudioEngine(
                             }
                         } else 0f
 
+                        val pluginRackOffset = if (rackActive) {
+                            val pultec = if (pluginRack.pultecEnabled) when {
+                                band.freqHz <= 65f -> pluginRack.pultecSubBoostDb * 0.65f
+                                band.freqHz in 110f..180f -> -(pluginRack.pultecTightenDb * 0.55f)
+                                band.freqHz >= 12000f -> pluginRack.pultecSilkAirDb * 0.55f
+                                else -> 0f
+                            } else 0f
+                            val exciter = if (pluginRack.exciterEnabled) when {
+                                band.freqHz >= 7500f -> (pluginRack.exciterAirPercent / 100f) * 2.1f
+                                band.freqHz in 55f..100f -> (pluginRack.exciterSubBodyPercent / 100f) * 1.5f
+                                else -> 0f
+                            } else 0f
+                            val imagerMid = if (pluginRack.imagerEnabled && band.freqHz in 900f..2500f) {
+                                pluginRack.imagerMidFocusDb * 0.5f
+                            } else 0f
+                            val transient = if (pluginRack.transientEnabled && (band.freqHz in 50f..80f || band.freqHz in 3500f..6500f)) {
+                                (pluginRack.transientAttackPercent / 100f) * 1.9f
+                            } else 0f
+                            val clarityMax = if (pluginRack.clarityMaximizerEnabled) when {
+                                band.freqHz in 220f..420f -> -(pluginRack.deMudCutDb * 0.65f)
+                                band.freqHz in 2800f..4500f -> -(pluginRack.deHarshCutDb * 0.55f)
+                                else -> 0f
+                            } else 0f
+                            pultec + exciter + imagerMid + transient + clarityMax
+                        } else 0f
+
                         val effectiveGain = (
                             band.gainDb + vocalDeEssOffset + vocalAirOffset +
-                                singerClarityOffset + microBeatOffset + spatialBoomOffset + upscaleOffset
+                                singerClarityOffset + microBeatOffset + spatialBoomOffset +
+                                upscaleOffset + pluginRackOffset
                             ).coerceIn(-15f, 15f)
                         val eqBand = DynamicsProcessing.EqBand(
                             band.enabled,

@@ -76,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -87,8 +86,6 @@ import com.example.audio.ApexTuneEngineHolder
 import com.example.data.CalibrationRepository
 import com.example.data.LocalCacheManager
 import com.example.firebase.configureAppCheck
-import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.signOutUser
 import com.example.ui.screens.AiPermissionApprovalDialog
 import com.example.ui.screens.AiPilotScreen
 import com.example.ui.screens.EqualizerScreen
@@ -102,11 +99,6 @@ import com.example.ui.components.VenushanAnimatedHeader
 import com.example.ui.theme.ApexTuneTheme
 import com.example.ui.theme.NeonCyan
 import com.example.viewmodel.ApexTuneViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 enum class StudioTab(
     val route: String,
@@ -137,76 +129,29 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun isFirebaseInitialized(context: android.content.Context): Boolean =
-    runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
-
 @Composable
 fun ApexTuneRoot() {
-    val context = LocalContext.current
-    val firebaseReady = remember { isFirebaseInitialized(context) }
-    var currentUser by remember {
-        mutableStateOf(
-            if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
-        )
-    }
-    DisposableEffect(firebaseReady) {
-        if (!firebaseReady) return@DisposableEffect onDispose {}
-        val auth = runCatching { Firebase.auth }.getOrNull()
-            ?: return@DisposableEffect onDispose {}
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            currentUser = firebaseAuth.currentUser
-        }
-        auth.addAuthStateListener(listener)
-        onDispose { auth.removeAuthStateListener(listener) }
-    }
-
-    val user = currentUser
-    val sessionKey = user?.uid ?: "local_offline_session"
-    key(sessionKey) {
-        ApexTuneStudioHost(
-            currentUserId = user?.uid,
-            userEmail = user?.email,
-            onAuthStateChanged = {
-                currentUser = if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
-            }
-        )
-    }
+    ApexTuneStudioHost()
 }
 
 @Composable
-fun ApexTuneStudioHost(
-    currentUserId: String?,
-    userEmail: String?,
-    onAuthStateChanged: () -> Unit
-) {
+fun ApexTuneStudioHost() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
-    val firebaseReady = remember { isFirebaseInitialized(context) }
 
     val viewModel: ApexTuneViewModel = viewModel(
-        key = currentUserId ?: "local_offline_session",
+        key = "local_offline_session",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val db = if (firebaseReady) {
-                    runCatching {
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        FirebaseFirestore.getInstance(databaseId)
-                    }.getOrNull()
-                } else null
-                val auth = if (firebaseReady) {
-                    runCatching { Firebase.auth }.getOrNull()
-                } else null
                 ApexTuneViewModel(
                     appContext = app.applicationContext,
-                    repository = CalibrationRepository(db, auth),
+                    repository = CalibrationRepository(db = null, auth = null),
                     cacheManager = LocalCacheManager(app),
                     audioEngine = ApexTuneEngineHolder.getOrCreate(app),
                     aiAdvisor = AiAcousticAdvisor(),
-                    currentUserId = currentUserId
+                    currentUserId = null
                 )
             }
         }
@@ -224,6 +169,7 @@ fun ApexTuneStudioHost(
     val dspHardwareApplied by viewModel.dspHardwareApplied.collectAsStateWithLifecycle()
     val measuredLatencyMs by viewModel.measuredLatencyMs.collectAsStateWithLifecycle()
     val mediaState by viewModel.mediaState.collectAsStateWithLifecycle()
+    val studioTelemetry by viewModel.studioTelemetry.collectAsStateWithLifecycle()
     val upscaleActiveSampleRateHz by viewModel.upscaleActiveSampleRateHz.collectAsStateWithLifecycle()
     val upscaleActiveBitDepth by viewModel.upscaleActiveBitDepth.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
@@ -234,13 +180,10 @@ fun ApexTuneStudioHost(
     val apiKeyTestStatus by viewModel.apiKeyTestStatus.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(StudioTab.STAGE) }
-    var showOptionalSignInScreen by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    if (showOptionalSignInScreen) {
-        BackHandler { showOptionalSignInScreen = false }
-    } else if (showSettingsScreen) {
+    if (showSettingsScreen) {
         BackHandler { showSettingsScreen = false }
     } else if (currentTab != StudioTab.STAGE) {
         BackHandler { currentTab = StudioTab.STAGE }
@@ -341,33 +284,13 @@ fun ApexTuneStudioHost(
             )
         }
 
-        if (showOptionalSignInScreen && currentUserId == null) {
-            AuthScreen(
-                onAuthSuccess = {
-                    showOptionalSignInScreen = false
-                    onAuthStateChanged()
-                },
-                onContinueOffline = {
-                    showOptionalSignInScreen = false
-                }
-            )
-            return@ApexTuneTheme
-        }
-
         if (showSettingsScreen) {
             SettingsScreen(
                 engineSettings = engineSettings,
                 cacheUsedBytes = cacheUsedBytes,
                 measuredLatencyMs = measuredLatencyMs,
                 apiKeyTestStatus = apiKeyTestStatus,
-                userEmail = userEmail,
                 viewModel = viewModel,
-                onAuthSuccess = { onAuthStateChanged() },
-                onSignOut = {
-                    signOutUser(credentialManager, scope) {
-                        onAuthStateChanged()
-                    }
-                },
                 onBack = { showSettingsScreen = false }
             )
             return@ApexTuneTheme
@@ -409,19 +332,6 @@ fun ApexTuneStudioHost(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    androidx.compose.material3.TextButton(
-                                        onClick = {
-                                            if (currentUserId == null) showOptionalSignInScreen = true
-                                            else currentTab = StudioTab.MASTER
-                                        },
-                                        modifier = Modifier.testTag("header_cloud_status_button")
-                                    ) {
-                                        Text(
-                                            text = if (currentUserId != null) "CLOUD" else "LOCAL · SIGN IN",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (currentUserId != null) MaterialTheme.colorScheme.tertiary else NeonCyan
-                                        )
-                                    }
                                     Text(
                                         text = "${measuredLatencyMs}ms",
                                         style = MaterialTheme.typography.labelMedium,
@@ -585,22 +495,13 @@ fun ApexTuneStudioHost(
                                     cacheUsedBytes = cacheUsedBytes,
                                     measuredLatencyMs = measuredLatencyMs,
                                     mediaState = mediaState,
-                                    micTelemetry = micTelemetry,
-                                    userEmail = userEmail,
+                                    studioTelemetry = studioTelemetry,
                                     viewModel = viewModel,
                                     onExportBackup = {
                                         exportBackupLauncher.launch("apextune_presets_backup.json")
                                     },
                                     onImportBackup = {
                                         importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                                    },
-                                    onAuthSuccess = {
-                                        onAuthStateChanged()
-                                    },
-                                    onSignOut = {
-                                        signOutUser(credentialManager, scope) {
-                                            onAuthStateChanged()
-                                        }
                                     }
                                 )
                                 StudioTab.VOCAL -> VocalStudioScreen(
