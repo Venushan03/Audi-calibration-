@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,13 +28,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.Tune
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MicExternalOn
 import androidx.compose.material.icons.rounded.Settings
@@ -92,6 +97,7 @@ import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.MasteringVaultScreen
 import com.example.ui.screens.RewAnalyzerScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.MasterBassToneScreen
 import com.example.ui.screens.StageConnectScreen
 import com.example.ui.screens.UpscaleScreen
 import com.example.ui.screens.VocalStudioScreen
@@ -110,9 +116,10 @@ enum class StudioTab(
     EQ("parametric_eq", "EQ", Icons.Rounded.Equalizer, Icons.Outlined.Equalizer),
     REW("rew_analyzer", "REW Lab", Icons.Rounded.Analytics, Icons.Outlined.Analytics),
     AI_PILOT("ai_pilot", "AI Pilot", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
-    MASTER("mastering_vault", "Master", Icons.Rounded.Tune, Icons.Outlined.Tune),
+    MASTER("mastering_vault", "Rack", Icons.Rounded.Tune, Icons.Outlined.Tune),
     VOCAL("vocal_studio", "Vocal", Icons.Rounded.MicExternalOn, Icons.Outlined.MicNone),
-    UPSCALE("audio_upscale", "Upscale", Icons.Rounded.HighQuality, Icons.Outlined.HighQuality)
+    UPSCALE("audio_upscale", "Upscale", Icons.Rounded.HighQuality, Icons.Outlined.HighQuality),
+    MASTER_TONE("master_bass_tone", "Master", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq)
 }
 
 class MainActivity : ComponentActivity() {
@@ -361,15 +368,17 @@ fun ApexTuneStudioHost() {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 StudioTab.entries.forEach { tab ->
                                     val selected = currentTab == tab
                                     Column(
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .width(56.dp)
                                             .defaultMinSize(minHeight = 54.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable { currentTab = tab }
@@ -382,7 +391,7 @@ fun ApexTuneStudioHost() {
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (selected) NeonCyan.copy(alpha = 0.16f) else Color.Transparent)
-                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                .padding(horizontal = 10.dp, vertical = 3.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -396,7 +405,7 @@ fun ApexTuneStudioHost() {
                                         Text(
                                             text = tab.label,
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.5.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                                             ),
                                             color = if (selected) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -515,6 +524,12 @@ fun ApexTuneStudioHost() {
                                     mediaState = mediaState,
                                     activeSampleRateHz = upscaleActiveSampleRateHz,
                                     activeBitDepth = upscaleActiveBitDepth,
+                                    viewModel = viewModel
+                                )
+                                StudioTab.MASTER_TONE -> MasterBassToneScreen(
+                                    workbench = workbench,
+                                    mediaState = mediaState,
+                                    studioTelemetry = studioTelemetry,
                                     viewModel = viewModel
                                 )
                             }

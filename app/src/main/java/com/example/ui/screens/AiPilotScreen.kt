@@ -89,10 +89,10 @@ fun AiPilotScreen(
     val detectedCount = workbench.channels.count { it.detected }
 
     val quickWorkflows = listOf(
-        "Full System Auto-Detect & Pro Calibration" to "Auto-detect connected audio device and cabin speakers, run acoustic sweep, tune independent 10-band EQ per speaker, crossovers, time alignment, multi-band compressor, saturation, and apply to car DSP.",
-        "SQ Audiophile Stage & Precision EQ" to "Optimize for Sound Quality competition clarity: align time delays to driver seat, apply Harman Car target curve, tune FL/FR/RL/RR/SUB EQs, and enable subtle Triode Tube saturation.",
-        "Deep 808 Bass + Road Noise Control" to "Tune subwoofer LPF & sub-harmonic exciter for tight punchy 808 bass while balancing road noise masking with the 4-band multi-band compressor.",
-        "Fix Door Resonance & Bright Highs" to "Measure cabin acoustic peaks, tame resonant bass boom around 100-160Hz, smooth harsh 3kHz-5kHz mids, and apply Linkwitz-Riley 24dB/oct crossovers."
+        "Full App Pro Calibration (All Tabs)" to "Use full app control to inspect hardware and calibrate EVERY tab: Stage, EQ, Crossovers, Time Alignment, REW Lab, Rack 5 plugins, Compressor, Saturation, Limiter, Vocal Clarity & 3D Spatial, Hi-Res Upscale, Master Bass/Sub/Punch/Deep/Booster/Treble/Mid/Vocal, and Engine buffer/sample rate.",
+        "Deep 808 + Master Bass Booster" to "Calibrate Master tab Bass/Subwoofer/Punch/Deep bars, Bass Volume Gain Booster knob with Soft-Clip Guard, subwoofer LPF, Pultec EQP-1A sub boost, and Transient Punch Shaper.",
+        "3D Vocal Studio & Autotune Pro" to "Optimize Vocal tab singer clarity, presence, micro-beats focus, Dolby Digital or Auro-3D spatial imaging, vocal autotune scale, and Master vocal/treble presence.",
+        "Hi-Res FLAC/WAV Upscale & Rack Polish" to "Enable Hi-Res WAV 32-bit or FLAC 192kHz upscaling, Sinc-128 filter, HF restore, Aural Exciter air sheen, M/S Stereo Imager, and -11 LUFS mastering target."
     )
 
     LazyColumn(
@@ -149,6 +149,11 @@ fun AiPilotScreen(
                         value = if (engineSettings.aiRequirePermissionBeforeAction) "ASK PERMISSION" else "AUTO",
                         accent = NeonMagenta
                     )
+                    TelemetryPill(
+                        label = "ACCESS",
+                        value = if (engineSettings.aiFullAppControlEnabled) "ALL 8 TABS" else "BASIC EQ",
+                        accent = if (engineSettings.aiFullAppControlEnabled) NeonLime else NeonAmber
+                    )
                     TelemetryPill("DRIVERS", "${detectedCount}ch", NeonCyan)
                 }
 
@@ -188,7 +193,7 @@ fun AiPilotScreen(
                 Button(
                     onClick = {
                         viewModel.requestAiSystemControl(
-                            "Auto-detect connected Bluetooth/USB device & car speakers, read hardware telemetry, analyze cabin acoustics, calibrate every speaker's 10-band EQ, crossovers, phase, time alignment, multi-band compressor, harmonic saturation, limiter, and upload to Car DSP."
+                            "Full app calibration across ALL tabs: detect connected device and speakers, run REW sweep, tune every speaker's 10-band EQ/crossover/phase/time alignment, tune Rack 5 studio plugins + compressor + saturation + limiter, tune Vocal clarity/micro-beats/3D spatial/autotune, configure Hi-Res FLAC/WAV upscale, tune Master 4-layer Bass + Booster knob + Treble/Mid/Vocal + Soft-Clip guard, optimize Engine sample rate/buffer, and upload to Car DSP."
                         )
                     },
                     enabled = !isPlanning,
@@ -210,6 +215,68 @@ fun AiPilotScreen(
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Auto-Detect & AI Full Car Calibration", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1b. Full-App AI Control Permission Scope Matrix
+        item {
+            val fullControl = engineSettings.aiFullAppControlEnabled
+            val scopes = listOf(
+                "Stage & Speakers",
+                "10-Band EQ & XO",
+                "Time Alignment",
+                "REW Sweep & RTA",
+                "Rack 5 Plugins",
+                "Comp & Saturation",
+                "Vocal & 3D Spatial",
+                "Autotune Pro",
+                "Hi-Res Upscale",
+                "Master Bass/Booster",
+                "Treble/Mid/Vocal",
+                "Engine & Playback"
+            )
+            StudioCard(accentColor = if (fullControl) NeonLime.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Full App AI Control Permissions", style = MaterialTheme.typography.titleSmall, color = if (fullControl) NeonLime else NeonAmber)
+                        Text(
+                            if (fullControl) "Gemini AI has permission to calibrate every option & setting across the app"
+                            else "Restricted mode — enable to grant full app access",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = fullControl,
+                        onCheckedChange = { enabled ->
+                            viewModel.saveGeminiSettings(
+                                apiKey = engineSettings.geminiApiKey,
+                                model = engineSettings.geminiModel,
+                                requirePermission = engineSettings.aiRequirePermissionBeforeAction,
+                                fullAppControlEnabled = enabled
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_pilot_full_control_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    scopes.forEach { scopeLabel ->
+                        TelemetryPill(
+                            label = scopeLabel,
+                            value = if (fullControl) "ON" else "LOCK",
+                            accent = if (fullControl) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

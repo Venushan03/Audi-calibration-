@@ -7,20 +7,25 @@ import com.example.model.AiExecutionPlan
 import com.example.model.AiProposedAction
 import com.example.model.AiToolCategory
 import com.example.model.AiToolPayload
+import com.example.model.AudioUpscaleConfig
 import com.example.model.ChannelCalibration
 import com.example.model.CompressorBand
 import com.example.model.ConnectedAudioDevice
 import com.example.model.CrossoverSlope
 import com.example.model.HarmonicSaturationConfig
 import com.example.model.LimiterConfig
+import com.example.model.MasterBassToneConfig
 import com.example.model.MusicalNote
 import com.example.model.RecommendedEqPoint
 import com.example.model.RewMeasurementSnapshot
 import com.example.model.SaturationMode
 import com.example.model.SpeakerChannel
+import com.example.model.StudioPluginRackConfig
 import com.example.model.TargetCurveType
+import com.example.model.VisualizerBarStyle
 import com.example.model.VocalAutotuneConfig
 import com.example.model.VocalScale
+import com.example.model.VocalStudioConfig
 import com.example.model.default10BandEq
 import com.example.model.defaultMultibandCompressor
 import com.example.viewmodel.SweetSpotMode
@@ -95,11 +100,17 @@ class AiAcousticAdvisor {
     )
 
     private val systemPromptText =
-        "You are a championship EMMA/IASCA master automotive audio & REW acoustic engineer. " +
-            "Inspect connected Bluetooth/USB head-unit hardware specs, speaker topology, cabin noise floor, " +
-            "and 1/3-octave SPL spectrum. Calibrate every speaker independently (10-band parametric EQ, Q bandwidth, " +
-            "Linkwitz-Riley crossovers, phase polarity, speed-of-sound time alignment), 4-band multi-band compressor, " +
-            "harmonic saturation, true-peak limiter, and car DSP upload."
+        "You are a championship EMMA/IASCA master automotive audio & REW acoustic engineer with FULL APP CONTROL permission. " +
+            "You can inspect connected Bluetooth/USB head-unit hardware specs, speaker topology, cabin noise floor, " +
+            "and 1/3-octave SPL spectrum, and control EVERY option and setting across the entire app: " +
+            "Stage (device scan, speaker detect, visualizer style, DSP engine ON/OFF, playback), " +
+            "EQ (per-speaker 10-band parametric EQ, Q bandwidth, Linkwitz-Riley crossovers, phase polarity, time alignment), " +
+            "REW Lab (mic RTA, 20Hz-20kHz log sweep, target curve), " +
+            "Rack (4-band compressor, harmonic saturation, limiter, Pultec EQP-1A, Aural Exciter, M/S Stereo Imager, Transient Shaper, De-Mud & LUFS Maximizer), " +
+            "Vocal (singer clarity, presence, warmth, de-ess, micro-beats clarity, instrument focus, sub-beat punch, Dolby Digital/Auro-3D/DTS:X/Cabin 3D spatial, vocal autotune & formant), " +
+            "Upscale (live FLAC/WAV 24/32-bit 96-384kHz upscaler, reconstruction filter, HF restore, bit-depth expand, micro-detail, phase coherence, headroom), " +
+            "Master (4-layer Bass/Subwoofer/Punch/Deep bars + ON/OFF, rotary Bass Volume Gain Booster knob + ON/OFF, Soft-Clip protector, Treble/Mid/Vocal bars + ON/OFF, presets), " +
+            "and Engine (sample rate, buffer frames, test signal, car DSP upload, preset save)."
 
     private val systemPrompt = content { text(systemPromptText) }
 
@@ -317,10 +328,19 @@ class AiAcousticAdvisor {
         currentCompressor: List<CompressorBand>,
         currentSaturation: HarmonicSaturationConfig,
         currentLimiter: LimiterConfig,
+        currentPluginRack: StudioPluginRackConfig = StudioPluginRackConfig(),
+        currentVocalStudio: VocalStudioConfig = VocalStudioConfig(),
+        currentVocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
+        currentUpscale: AudioUpscaleConfig = AudioUpscaleConfig(),
+        currentMasterBassTone: MasterBassToneConfig = MasterBassToneConfig(),
         currentGenre: String,
         currentSweetSpot: SweetSpotMode,
         latencyMs: Float,
-        dspLive: Boolean
+        dspLive: Boolean,
+        sampleRateHz: Int = 48000,
+        bufferFrames: Int = 128,
+        visualizerStyle: VisualizerBarStyle = VisualizerBarStyle.LED_BARS,
+        fullAppControlEnabled: Boolean = true
     ): AiExecutionPlan {
         val deviceListSummary = if (devices.isEmpty()) {
             "No external audio endpoint reported yet (Internal Audio Ready)"
@@ -351,6 +371,12 @@ class AiAcousticAdvisor {
             appendLine("- Measured 31-band SPL Spectrum: [$spectrumPairs]")
             appendLine("- Current Multiband Comp: " + currentCompressor.joinToString { "${it.name}(T=${it.thresholdDb}, R=${it.ratio})" })
             appendLine("- Current Saturation: mode=${currentSaturation.mode.name}, drive=${currentSaturation.drivePercent}%, subBoost=${currentSaturation.subHarmonicBoostDb}dB | Limiter=${currentLimiter.ceilingDb}dBTP")
+            appendLine("- Current Rack Plugins: enabled=${currentPluginRack.rackEnabled}, pultec=${currentPluginRack.pultecEnabled}(sub=${currentPluginRack.pultecSubBoostDb}, air=${currentPluginRack.pultecSilkAirDb}), exciter=${currentPluginRack.exciterEnabled}(air=${currentPluginRack.exciterAirPercent}%), imager=${currentPluginRack.imagerEnabled}(mono=${currentPluginRack.imagerMonoBassHz}Hz, width=${currentPluginRack.imagerSideWidthPercent}%), transient=${currentPluginRack.transientEnabled}(atk=${currentPluginRack.transientAttackPercent}%), lufs=${currentPluginRack.loudnessTarget.name}")
+            appendLine("- Current Vocal Studio: clarity=${currentVocalStudio.singerVoiceClarityPercent}%, microBeats=${currentVocalStudio.microBeatsClarityPercent}%, focus=${currentVocalStudio.instrumentFocusMode.name}, spatial=${currentVocalStudio.spatialMode.name}, width=${currentVocalStudio.musicSpatialWidthPercent}%, voiceLock=${currentVocalStudio.voiceSpatialLockPercent}%, chorus=${currentVocalStudio.chorusSpatialSpreadPercent}%")
+            appendLine("- Current Vocal Autotune: enabled=${currentVocalAutotune.enabled}, key=${currentVocalAutotune.keyNote.name}, scale=${currentVocalAutotune.scale.name}, retune=${currentVocalAutotune.retuneSpeedMs}ms")
+            appendLine("- Current Hi-Res Upscale: enabled=${currentUpscale.enabled}, format=${currentUpscale.targetFormat.name}, filter=${currentUpscale.filterMode.name}, hfRestore=${currentUpscale.hfRestorePercent}%")
+            appendLine("- Current Master Bass & Tone: master=${currentMasterBassTone.masterEnabled}, bass=${currentMasterBassTone.bassDb}dB, sub=${currentMasterBassTone.subBassDb}dB, punch=${currentMasterBassTone.punchBassDb}dB, deep=${currentMasterBassTone.deepBassDb}dB, booster=${currentMasterBassTone.bassBoosterGainPercent}%, treble=${currentMasterBassTone.trebleDb}dB, mid=${currentMasterBassTone.midDb}dB, vocal=${currentMasterBassTone.vocalDb}dB, softClip=${currentMasterBassTone.softClipGuardEnabled}")
+            appendLine("- Current Engine: sampleRate=${sampleRateHz}Hz, buffer=${bufferFrames}f, visualizer=${visualizerStyle.name}, fullAppControl=$fullAppControlEnabled")
             appendLine()
             appendLine("Respond strictly with a single JSON object matching this exact structure:")
             appendLine("""
@@ -409,6 +435,49 @@ class AiAcousticAdvisor {
     "deEsserDb": 6.5,
     "vocalAirGainDb": 2.5
   },
+  "pluginRack": {
+    "rackEnabled": true,
+    "pultecEnabled": true, "pultecSubBoostDb": 2.8, "pultecTightenDb": 1.8, "pultecSilkAirDb": 2.4,
+    "exciterEnabled": true, "exciterAirPercent": 58.0, "exciterSubBodyPercent": 52.0,
+    "imagerEnabled": true, "imagerMonoBassHz": 95.0, "imagerSideWidthPercent": 118.0, "imagerMidFocusDb": 1.2,
+    "transientEnabled": true, "transientAttackPercent": 42.0, "transientSustainPercent": 16.0,
+    "clarityMaximizerEnabled": true, "deMudCutDb": 2.4, "deHarshCutDb": 1.6,
+    "loudnessTarget": "AUDIOPHILE_16|STREAMING_14|CAR_CLUB_11|COMPETITION_9"
+  },
+  "vocalStudio": {
+    "singerVoiceClarityPercent": 74.0, "voicePresenceDb": 3.2, "voiceWarmthDb": 1.4, "breathDeEssPercent": 54.0,
+    "microBeatsClarityPercent": 76.0, "instrumentFocusPercent": 68.0, "subBeatPunchPercent": 62.0,
+    "instrumentFocusMode": "BALANCED|MICRO_BEATS|ACOUSTIC_STRINGS|LIVE_PERCUSSION",
+    "spatialMode": "STEREO_PURE|DOLBY_DIGITAL|AURO_3D|DTS_X|CONCERT_3D",
+    "musicSpatialWidthPercent": 122.0, "voiceSpatialLockPercent": 86.0, "chorusSpatialSpreadPercent": 80.0, "cabinImmersionDepthPercent": 74.0
+  },
+  "upscale": {
+    "enabled": true,
+    "targetFormat": "FLAC_24_96|FLAC_24_192|WAV_32_192|WAV_32_384",
+    "filterMode": "LINEAR_PHASE|SINC_128|APODIZING",
+    "hfRestorePercent": 80.0, "bitDepthExpandPercent": 85.0, "microDetailPercent": 76.0, "phaseCoherencePercent": 82.0, "outputGainHeadroomDb": -0.5
+  },
+  "masterBassTone": {
+    "masterEnabled": true,
+    "bassEnabled": true, "bassDb": 2.5,
+    "subBassEnabled": true, "subBassDb": 3.5,
+    "punchBassEnabled": true, "punchBassDb": 2.0,
+    "deepBassEnabled": true, "deepBassDb": 3.0,
+    "bassBoosterEnabled": true, "bassBoosterGainPercent": 45.0,
+    "trebleEnabled": true, "trebleDb": 2.0,
+    "midEnabled": true, "midDb": 0.5,
+    "vocalEnabled": true, "vocalDb": 2.5,
+    "softClipGuardEnabled": true,
+    "activePreset": "FLAT|DEEP_CLUB|SPL_BASS|CRYSTAL_VOCAL|CAR_SQ|CINEMA_PUNCH"
+  },
+  "engineControl": {
+    "dspMasterEnabled": true,
+    "sampleRateHz": 48000,
+    "bufferSizeFrames": 128,
+    "visualizerStyle": "LED_BARS|MIRROR_WAVE|RACK_VU|WAVE_RIBBON",
+    "signalMode": "OFF|PINK_NOISE|LOG_SWEEP|IMPULSE_CHIRP|SUB_TONE_45",
+    "triggerPlayPause": false
+  },
   "uploadToCarDsp": true,
   "savePresetName": "Gemini Pro Car Tune"
 }
@@ -433,6 +502,14 @@ Include speakerCalibrations entries for FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR
             currentCompressor = currentCompressor,
             currentSaturation = currentSaturation,
             currentLimiter = currentLimiter,
+            currentPluginRack = currentPluginRack,
+            currentVocalStudio = currentVocalStudio,
+            currentUpscale = currentUpscale,
+            currentMasterBassTone = currentMasterBassTone,
+            currentSampleRateHz = sampleRateHz,
+            currentBufferFrames = bufferFrames,
+            currentVisualizerStyle = visualizerStyle,
+            fullAppControlEnabled = fullAppControlEnabled,
             jsonText = jsonText
         )
     }
@@ -491,6 +568,14 @@ Include speakerCalibrations entries for FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR
         currentCompressor: List<CompressorBand>,
         currentSaturation: HarmonicSaturationConfig,
         currentLimiter: LimiterConfig,
+        currentPluginRack: StudioPluginRackConfig,
+        currentVocalStudio: VocalStudioConfig,
+        currentUpscale: AudioUpscaleConfig,
+        currentMasterBassTone: MasterBassToneConfig,
+        currentSampleRateHz: Int,
+        currentBufferFrames: Int,
+        currentVisualizerStyle: VisualizerBarStyle,
+        fullAppControlEnabled: Boolean,
         jsonText: String
     ): AiExecutionPlan {
         val obj = JSONObject(jsonText)
@@ -723,7 +808,7 @@ Include speakerCalibrations entries for FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR
         }
 
         val vocObj = obj.optJSONObject("vocalAutotune")
-        if (vocObj != null && (vocObj.optBoolean("enabled", false) || userGoal.contains("vocal", ignoreCase = true) || userGoal.contains("autotune", ignoreCase = true))) {
+        if (vocObj != null && (fullAppControlEnabled || vocObj.optBoolean("enabled", false) || userGoal.contains("vocal", ignoreCase = true) || userGoal.contains("autotune", ignoreCase = true))) {
             val key = MusicalNote.entries.firstOrNull {
                 it.name.equals(vocObj.optString("keyNote"), ignoreCase = true) ||
                     it.label.equals(vocObj.optString("keyNote"), ignoreCase = true)
@@ -751,6 +836,21 @@ Include speakerCalibrations entries for FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR
                     detailSummary = "Lock pitch to ${key.label} ${scale.label} with de-esser and vocal air polish.",
                     parameterPreview = "Retune ${cfg.retuneSpeedMs.toInt()}ms · Humanize ${cfg.humanizePercent.toInt()}% · Air +${"%.1f".format(cfg.vocalAirGainDb)}dB",
                     payload = AiToolPayload.ConfigureVocalAutotune(cfg)
+                )
+            )
+        }
+
+        if (fullAppControlEnabled) {
+            actions.addAll(
+                AiFullControlParser.extractFullAppActions(
+                    obj = obj,
+                    currentPluginRack = currentPluginRack,
+                    currentVocalStudio = currentVocalStudio,
+                    currentUpscale = currentUpscale,
+                    currentMasterBassTone = currentMasterBassTone,
+                    currentSampleRateHz = currentSampleRateHz,
+                    currentBufferFrames = currentBufferFrames,
+                    currentVisualizerStyle = currentVisualizerStyle
                 )
             )
         }

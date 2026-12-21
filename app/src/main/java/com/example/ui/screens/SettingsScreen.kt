@@ -85,6 +85,9 @@ fun SettingsScreen(
     var requirePermission by remember(engineSettings.aiRequirePermissionBeforeAction) {
         mutableStateOf(engineSettings.aiRequirePermissionBeforeAction)
     }
+    var fullAppControl by remember(engineSettings.aiFullAppControlEnabled) {
+        mutableStateOf(engineSettings.aiFullAppControlEnabled)
+    }
     var showApiKey by remember { mutableStateOf(false) }
 
     val availableModels = listOf(
@@ -257,7 +260,7 @@ fun SettingsScreen(
                         }
                         Button(
                             onClick = {
-                                viewModel.saveGeminiSettings(apiKeyDraft, selectedModel, requirePermission)
+                                viewModel.saveGeminiSettings(apiKeyDraft, selectedModel, requirePermission, fullAppControl)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NeonCyan,
@@ -303,9 +306,33 @@ fun SettingsScreen(
                             checked = requirePermission,
                             onCheckedChange = { checked ->
                                 requirePermission = checked
-                                viewModel.saveGeminiSettings(apiKeyDraft, selectedModel, checked)
+                                viewModel.saveGeminiSettings(apiKeyDraft, selectedModel, checked, fullAppControl)
                             },
                             modifier = Modifier.testTag("settings_ai_permission_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Full App Control Access", style = MaterialTheme.typography.titleSmall, color = NeonCyan)
+                            Text(
+                                "Allow Gemini AI to calibrate Stage, EQ, REW Lab, Rack Plugins, Vocal & 3D Spatial, Upscale, Master Bass/Tone, and Engine settings",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = fullAppControl,
+                            onCheckedChange = { checked ->
+                                fullAppControl = checked
+                                viewModel.saveGeminiSettings(apiKeyDraft, selectedModel, requirePermission, checked)
+                            },
+                            modifier = Modifier.testTag("settings_ai_full_control_switch")
                         )
                     }
                 }

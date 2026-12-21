@@ -177,4 +177,50 @@ class DspMathEngineTest {
         assertEquals(3.4f, restored.pluginRack.deMudCutDb, 0.01f)
         assertEquals(com.example.model.LoudnessTarget.AUDIOPHILE_16, restored.pluginRack.loudnessTarget)
     }
+
+    @Test
+    fun masterBassToneRoundTrip() {
+        val original = com.example.viewmodel.DspWorkbenchState(
+            masterBassTone = com.example.model.MasterBassToneConfig(
+                masterEnabled = true,
+                bassEnabled = false,
+                bassDb = 5.5f,
+                subBassEnabled = true,
+                subBassDb = 8.0f,
+                punchBassEnabled = true,
+                punchBassDb = 4.0f,
+                deepBassEnabled = true,
+                deepBassDb = 6.5f,
+                bassBoosterEnabled = true,
+                bassBoosterGainPercent = 78f,
+                trebleEnabled = true,
+                trebleDb = 3.5f,
+                midEnabled = false,
+                midDb = -2.0f,
+                vocalEnabled = true,
+                vocalDb = 4.5f,
+                softClipGuardEnabled = false,
+                activePreset = com.example.model.MasterTonePreset.SPL_BASS
+            )
+        )
+        val raw = com.example.data.WorkbenchStateSerializer.toJson(original)
+        val restored = com.example.data.WorkbenchStateSerializer.applyFromJson(
+            com.example.viewmodel.DspWorkbenchState(),
+            raw
+        )
+        val mbt = restored.masterBassTone
+        assertEquals(true, mbt.masterEnabled)
+        assertEquals(false, mbt.bassEnabled)
+        assertEquals(5.5f, mbt.bassDb, 0.01f)
+        assertEquals(8.0f, mbt.subBassDb, 0.01f)
+        assertEquals(4.0f, mbt.punchBassDb, 0.01f)
+        assertEquals(6.5f, mbt.deepBassDb, 0.01f)
+        assertEquals(78f, mbt.bassBoosterGainPercent, 0.01f)
+        assertEquals(3.5f, mbt.trebleDb, 0.01f)
+        assertEquals(false, mbt.midEnabled)
+        assertEquals(-2.0f, mbt.midDb, 0.01f)
+        assertEquals(4.5f, mbt.vocalDb, 0.01f)
+        assertEquals(false, mbt.softClipGuardEnabled)
+        assertEquals(com.example.model.MasterTonePreset.SPL_BASS, mbt.activePreset)
+    }
 }

@@ -9,7 +9,12 @@ enum class AiToolCategory(val label: String) {
     CROSSOVER_PHASE("Crossovers, Slopes & Phase"),
     TIME_ALIGNMENT("Soundstage Time Alignment"),
     MASTERING_DYNAMICS("Multi-Band Comp & Saturation"),
+    STUDIO_PLUGIN_RACK("Rack: 5 Pro Studio Plugins"),
+    VOCAL_STUDIO_SPATIAL("Vocal Clarity, Micro-Beats & 3D"),
     VOCAL_AUTOTUNE("Vocal Autotune & Formant"),
+    HIRES_UPSCALE("Hi-Res FLAC/WAV Upscaler"),
+    MASTER_BASS_TONE("Master Bass, Booster & Tone"),
+    ENGINE_AND_PLAYBACK("Engine, Buffer, Visualizer & Signal"),
     DSP_AND_VAULT("Car DSP Upload & Preset Save")
 }
 
@@ -53,8 +58,33 @@ sealed interface AiToolPayload {
         val limiter: LimiterConfig
     ) : AiToolPayload
 
+    data class ConfigureStudioPluginRack(
+        val pluginRack: StudioPluginRackConfig
+    ) : AiToolPayload
+
+    data class ConfigureVocalStudio(
+        val vocalStudio: VocalStudioConfig
+    ) : AiToolPayload
+
     data class ConfigureVocalAutotune(
         val vocalAutotune: VocalAutotuneConfig
+    ) : AiToolPayload
+
+    data class ConfigureAudioUpscale(
+        val upscale: AudioUpscaleConfig
+    ) : AiToolPayload
+
+    data class ConfigureMasterBassTone(
+        val masterBassTone: MasterBassToneConfig
+    ) : AiToolPayload
+
+    data class ConfigureEngineAndApp(
+        val dspMasterEnabled: Boolean? = null,
+        val sampleRateHz: Int? = null,
+        val bufferSizeFrames: Int? = null,
+        val visualizerStyle: VisualizerBarStyle? = null,
+        val signalMode: SignalGeneratorMode? = null,
+        val triggerPlayPause: Boolean = false
     ) : AiToolPayload
 
     data object UploadToCarDsp : AiToolPayload

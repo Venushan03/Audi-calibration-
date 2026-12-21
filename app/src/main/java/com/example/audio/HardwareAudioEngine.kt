@@ -24,6 +24,7 @@ import com.example.model.AudioTransport
 import com.example.model.AudioUpscaleConfig
 import com.example.model.ChannelCalibration
 import com.example.model.ConnectedAudioDevice
+import com.example.model.MasterBassToneConfig
 import com.example.model.SignalGeneratorMode
 import com.example.model.SpatialEngineMode
 import com.example.model.StudioPluginRackConfig
@@ -157,6 +158,9 @@ class HardwareAudioEngine(
 
     @Volatile
     private var currentPluginRack: StudioPluginRackConfig = StudioPluginRackConfig()
+
+    @Volatile
+    private var currentMasterBassTone: MasterBassToneConfig = MasterBassToneConfig()
 
     private val _upscaleActiveSampleRateHz = MutableStateFlow(48000)
     val upscaleActiveSampleRateHz: StateFlow<Int> = _upscaleActiveSampleRateHz.asStateFlow()
@@ -639,19 +643,30 @@ class HardwareAudioEngine(
                 val transientPunch = if (rackActive && rack.transientEnabled) (1.0 + rack.transientAttackPercent / 150.0).coerceIn(0.65, 1.65) else 1.0
                 val pultecSubScale = if (rackActive && rack.pultecEnabled) (1.0 + rack.pultecSubBoostDb * 0.06) else 1.0
                 val exciterAir = if (rackActive && rack.exciterEnabled) (rack.exciterAirPercent / 100.0) * 0.08 else 0.0
-                val hfAirFactor = (if (!bypass && upCfg.enabled) (upCfg.hfRestorePercent / 100.0) * 0.14 else 0.0) + exciterAir
+                val mbt = currentMasterBassTone
+                val mbtOn = !bypass && mbt.masterEnabled
+                val mbtBoost = if (mbtOn && mbt.bassBoosterEnabled) 1.0 + (mbt.bassBoosterGainPercent / 100.0) * 0.65 else 1.0
+                val mbtSubScale = if (mbtOn && mbt.subBassEnabled) Math.pow(10.0, mbt.subBassDb / 24.0) else 1.0
+                val mbtDeepScale = if (mbtOn && mbt.deepBassEnabled) Math.pow(10.0, mbt.deepBassDb / 24.0) else 1.0
+                val mbtPunchScale = if (mbtOn && mbt.punchBassEnabled) Math.pow(10.0, mbt.punchBassDb / 22.0) else 1.0
+                val mbtBassScale = if (mbtOn && mbt.bassEnabled) Math.pow(10.0, mbt.bassDb / 24.0) else 1.0
+                val mbtMidScale = if (mbtOn && mbt.midEnabled) Math.pow(10.0, mbt.midDb / 22.0) else 1.0
+                val mbtVocalScale = if (mbtOn && mbt.vocalEnabled) Math.pow(10.0, mbt.vocalDb / 20.0) else 1.0
+                val mbtTrebleScale = if (mbtOn && mbt.trebleEnabled) Math.pow(10.0, mbt.trebleDb / 20.0) else 1.0
+                val hfAirFactor = (if (!bypass && upCfg.enabled) (upCfg.hfRestorePercent / 100.0) * 0.14 else 0.0) + exciterAir +
+                    (if (mbtOn && mbt.trebleEnabled) (mbt.trebleDb.coerceAtLeast(0f) / 12f) * 0.11 else 0.0)
 
                 for (i in shortChunk.indices step 2) {
                     val beatPhase = (t * beatFreq) % 1.0
                     val kickEnv = if (beatPhase < 0.22) kotlin.math.exp(-beatPhase * 16.0) else 0.0
                     val kickFreq = 45.0 + 75.0 * kotlin.math.exp(-beatPhase * 28.0)
-                    val kick = sin(2.0 * PI * kickFreq * t) * kickEnv * 0.44 * microBeatGain * transientPunch
+                    val kick = sin(2.0 * PI * kickFreq * t) * kickEnv * 0.44 * microBeatGain * transientPunch * mbtPunchScale * mbtBassScale * (1.0 + (mbtBoost - 1.0) * 0.45)
 
-                    val subBass = sin(2.0 * PI * track.rootHz * t) * 0.22 * pultecSubScale
+                    val subBass = sin(2.0 * PI * track.rootHz * t) * 0.22 * pultecSubScale * mbtSubScale * mbtDeepScale * mbtBoost
                     val chordBaseL = (sin(2.0 * PI * (track.rootHz * 4.0) * t) +
-                        0.7 * sin(2.0 * PI * (track.rootHz * 5.0) * t)) * 0.13
+                        0.7 * sin(2.0 * PI * (track.rootHz * 5.0) * t)) * 0.13 * mbtMidScale
                     val chordBaseR = (sin(2.0 * PI * (track.rootHz * 4.01) * t) +
-                        0.7 * sin(2.0 * PI * (track.rootHz * 6.0) * t)) * 0.13
+                        0.7 * sin(2.0 * PI * (track.rootHz * 6.0) * t)) * 0.13 * mbtMidScale
 
                     val midChord = (chordBaseL + chordBaseR) * 0.5
                     val sideChord = (chordBaseL - chordBaseR) * 0.5 * widthScale +
@@ -664,18 +679,20 @@ class HardwareAudioEngine(
                     } else 1.0
                     val vocalBase = track.rootHz * 4.0 * formantShiftRatio
                     val vocalVoice = if (!bypass && vocalMod.enabled) {
-                        (sin(2.0 * PI * vocalBase * t) + 0.35 * sin(2.0 * PI * vocalBase * 2.0 * t)) * 0.11 * voiceLockGain
+                        (sin(2.0 * PI * vocalBase * t) + 0.35 * sin(2.0 * PI * vocalBase * 2.0 * t)) * 0.11 * voiceLockGain * mbtVocalScale
                     } else {
-                        sin(2.0 * PI * (track.rootHz * 4.0) * t) * 0.05 * voiceLockGain
+                        sin(2.0 * PI * (track.rootHz * 4.0) * t) * 0.05 * voiceLockGain * mbtVocalScale
                     }
 
                     val hiResAir = if (hfAirFactor > 0.0) {
                         (sin(2.0 * PI * (track.rootHz * 16.0) * t) +
-                            0.45 * sin(2.0 * PI * (track.rootHz * 24.0) * t)) * hfAirFactor * 0.25
+                            0.45 * sin(2.0 * PI * (track.rootHz * 24.0) * t)) * hfAirFactor * 0.25 * mbtTrebleScale
                     } else 0.0
 
-                    val sL = ((kick + subBass + chordL + vocalVoice + hiResAir) * gainScale).coerceIn(-0.94, 0.94)
-                    val sR = ((kick + subBass + chordR + vocalVoice + hiResAir) * gainScale).coerceIn(-0.94, 0.94)
+                    val rawL = (kick + subBass + chordL + vocalVoice + hiResAir) * gainScale
+                    val rawR = (kick + subBass + chordR + vocalVoice + hiResAir) * gainScale
+                    val sL = if (mbtOn && mbt.softClipGuardEnabled) kotlin.math.tanh(rawL * 1.05).coerceIn(-0.94, 0.94) else rawL.coerceIn(-0.94, 0.94)
+                    val sR = if (mbtOn && mbt.softClipGuardEnabled) kotlin.math.tanh(rawR * 1.05).coerceIn(-0.94, 0.94) else rawR.coerceIn(-0.94, 0.94)
                     if (usingFloat) {
                         floatChunk[i] = sL.toFloat()
                         floatChunk[i + 1] = sR.toFloat()
@@ -751,7 +768,8 @@ class HardwareAudioEngine(
         vocalAutotune: VocalAutotuneConfig = VocalAutotuneConfig(),
         vocalStudio: VocalStudioConfig = VocalStudioConfig(),
         upscale: AudioUpscaleConfig = AudioUpscaleConfig(),
-        pluginRack: StudioPluginRackConfig = StudioPluginRackConfig()
+        pluginRack: StudioPluginRackConfig = StudioPluginRackConfig(),
+        masterBassTone: MasterBassToneConfig = MasterBassToneConfig()
     ) {
         currentDspMasterEnabled = dspMasterEnabled
         currentMasterGainDb = masterGainDb
@@ -759,6 +777,7 @@ class HardwareAudioEngine(
         currentVocalStudio = vocalStudio
         currentUpscale = upscale
         currentPluginRack = pluginRack
+        currentMasterBassTone = masterBassTone
         currentEqProfile = activeChannel.eqBands.map { it.gainDb }
 
         val sessionId = audioTrack?.audioSessionId ?: 0
@@ -855,10 +874,27 @@ class HardwareAudioEngine(
                             pultec + exciter + imagerMid + transient + clarityMax
                         } else 0f
 
+                        val mbtOffset = if (masterBassTone.masterEnabled) {
+                            val boosterDb = if (masterBassTone.bassBoosterEnabled) {
+                                (masterBassTone.bassBoosterGainPercent / 100f) * 4.5f
+                            } else 0f
+                            when {
+                                band.freqHz <= 40f -> (if (masterBassTone.deepBassEnabled) masterBassTone.deepBassDb * 0.85f else 0f) + boosterDb * 0.85f
+                                band.freqHz in 45f..70f -> (if (masterBassTone.subBassEnabled) masterBassTone.subBassDb * 0.85f else 0f) + boosterDb * 0.90f
+                                band.freqHz in 75f..115f -> (if (masterBassTone.bassEnabled) masterBassTone.bassDb * 0.85f else 0f) + boosterDb * 0.70f
+                                band.freqHz in 120f..220f -> (if (masterBassTone.punchBassEnabled) masterBassTone.punchBassDb * 0.80f else 0f) +
+                                    (if (masterBassTone.bassEnabled) masterBassTone.bassDb * 0.25f else 0f)
+                                band.freqHz in 400f..1500f -> if (masterBassTone.midEnabled) masterBassTone.midDb * 0.80f else 0f
+                                band.freqHz in 1800f..4500f -> if (masterBassTone.vocalEnabled) masterBassTone.vocalDb * 0.80f else 0f
+                                band.freqHz >= 7000f -> if (masterBassTone.trebleEnabled) masterBassTone.trebleDb * 0.85f else 0f
+                                else -> 0f
+                            }
+                        } else 0f
+
                         val effectiveGain = (
                             band.gainDb + vocalDeEssOffset + vocalAirOffset +
                                 singerClarityOffset + microBeatOffset + spatialBoomOffset +
-                                upscaleOffset + pluginRackOffset
+                                upscaleOffset + pluginRackOffset + mbtOffset
                             ).coerceIn(-15f, 15f)
                         val eqBand = DynamicsProcessing.EqBand(
                             band.enabled,
@@ -888,7 +924,10 @@ class HardwareAudioEngine(
                     legacyBassBoost = BassBoost(0, sessionId).apply { enabled = true }
                 }
                 legacyBassBoost?.enabled = true
-                legacyBassBoost?.setStrength((subBoostDb.coerceIn(0f, 10f) * 100f).toInt().toShort())
+                val boostStrength = subBoostDb + if (masterBassTone.masterEnabled && masterBassTone.bassBoosterEnabled) {
+                    (masterBassTone.bassBoosterGainPercent / 10f)
+                } else 0f
+                legacyBassBoost?.setStrength((boostStrength.coerceIn(0f, 10f) * 100f).toInt().toShort())
                 _dspHardwareApplied.value = true
             }
         } catch (e: Exception) {

@@ -267,6 +267,37 @@ data class StudioPluginRackConfig(
     val loudnessTarget: LoudnessTarget = LoudnessTarget.CAR_CLUB_11
 )
 
+enum class MasterTonePreset(val label: String) {
+    FLAT("Flat"),
+    DEEP_CLUB("Deep Club"),
+    SPL_BASS("SPL Bass"),
+    CRYSTAL_VOCAL("Crystal Vocal"),
+    CAR_SQ("Car SQ"),
+    CINEMA_PUNCH("Cinema Punch")
+}
+
+data class MasterBassToneConfig(
+    val masterEnabled: Boolean = true,
+    val bassEnabled: Boolean = true,
+    val bassDb: Float = 2.0f,
+    val subBassEnabled: Boolean = true,
+    val subBassDb: Float = 3.0f,
+    val punchBassEnabled: Boolean = true,
+    val punchBassDb: Float = 1.5f,
+    val deepBassEnabled: Boolean = true,
+    val deepBassDb: Float = 2.5f,
+    val bassBoosterEnabled: Boolean = true,
+    val bassBoosterGainPercent: Float = 40f,
+    val trebleEnabled: Boolean = true,
+    val trebleDb: Float = 1.5f,
+    val midEnabled: Boolean = true,
+    val midDb: Float = 0.0f,
+    val vocalEnabled: Boolean = true,
+    val vocalDb: Float = 2.0f,
+    val softClipGuardEnabled: Boolean = true,
+    val activePreset: MasterTonePreset = MasterTonePreset.CAR_SQ
+)
+
 enum class SignalGeneratorMode(val label: String) {
     OFF("Off"),
     PINK_NOISE("Pink Noise"),

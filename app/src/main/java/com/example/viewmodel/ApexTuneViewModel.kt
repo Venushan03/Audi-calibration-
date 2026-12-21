@@ -33,6 +33,8 @@ import com.example.model.CrossoverSlope
 import com.example.model.FilterType
 import com.example.model.HarmonicSaturationConfig
 import com.example.model.LimiterConfig
+import com.example.model.MasterBassToneConfig
+import com.example.model.MasterTonePreset
 import com.example.model.RewMeasurementSnapshot
 import com.example.model.RewPlotMode
 import com.example.model.SaturationMode
@@ -110,6 +112,7 @@ data class DspWorkbenchState(
     val vocalStudio: VocalStudioConfig = VocalStudioConfig(),
     val upscale: AudioUpscaleConfig = AudioUpscaleConfig(),
     val pluginRack: StudioPluginRackConfig = StudioPluginRackConfig(),
+    val masterBassTone: MasterBassToneConfig = MasterBassToneConfig(),
     val measurement: RewMeasurementSnapshot = RewMeasurementSnapshot(),
     val isScanningSpeakers: Boolean = false,
     val scanningChannelLabel: String = "",
@@ -723,10 +726,19 @@ class ApexTuneViewModel(
                     currentCompressor = wb.compressorBands,
                     currentSaturation = wb.saturation,
                     currentLimiter = wb.limiter,
+                    currentPluginRack = wb.pluginRack,
+                    currentVocalStudio = wb.vocalStudio,
+                    currentVocalAutotune = wb.vocalAutotune,
+                    currentUpscale = wb.upscale,
+                    currentMasterBassTone = wb.masterBassTone,
                     currentGenre = wb.activeGenre,
                     currentSweetSpot = wb.sweetSpot,
                     latencyMs = measuredLatencyMs.value,
-                    dspLive = dspHardwareApplied.value
+                    dspLive = dspHardwareApplied.value,
+                    sampleRateHz = settings.sampleRateHz,
+                    bufferFrames = settings.bufferSizeFrames,
+                    visualizerStyle = wb.visualizerStyle,
+                    fullAppControlEnabled = settings.aiFullAppControlEnabled
                 )
                 appendAiLog(
                     "GEMINI",
@@ -864,6 +876,47 @@ class ApexTuneViewModel(
                             it.copy(vocalAutotune = payload.vocalAutotune)
                         }
                     }
+                    is AiToolPayload.ConfigureStudioPluginRack -> {
+                        _workbench.update {
+                            it.copy(pluginRack = payload.pluginRack)
+                        }
+                    }
+                    is AiToolPayload.ConfigureVocalStudio -> {
+                        _workbench.update {
+                            it.copy(vocalStudio = payload.vocalStudio)
+                        }
+                    }
+                    is AiToolPayload.ConfigureAudioUpscale -> {
+                        _workbench.update {
+                            it.copy(upscale = payload.upscale)
+                        }
+                        val s = engineSettings.value
+                        audioEngine.refreshActivePlayerForUpscale(s.sampleRateHz, s.bufferSizeFrames)
+                    }
+                    is AiToolPayload.ConfigureMasterBassTone -> {
+                        _workbench.update {
+                            it.copy(masterBassTone = payload.masterBassTone)
+                        }
+                    }
+                    is AiToolPayload.ConfigureEngineAndApp -> {
+                        payload.dspMasterEnabled?.let { setDspMasterEnabled(it) }
+                        payload.sampleRateHz?.let { cacheManager.updateSampleRate(it) }
+                        payload.bufferSizeFrames?.let { cacheManager.updateBufferFrames(it) }
+                        payload.visualizerStyle?.let { st ->
+                            _workbench.update { it.copy(visualizerStyle = st) }
+                        }
+                        payload.signalMode?.let { mode ->
+                            if (mode == SignalGeneratorMode.OFF) audioEngine.stopTestSignal()
+                            else {
+                                val s = engineSettings.value
+                                audioEngine.startTestSignal(mode, s.sampleRateHz, s.bufferSizeFrames)
+                            }
+                        }
+                        if (payload.triggerPlayPause) {
+                            val s = engineSettings.value
+                            audioEngine.toggleMediaPlayPause(s.sampleRateHz, s.bufferSizeFrames)
+                        }
+                    }
                     AiToolPayload.UploadToCarDsp -> {
                         syncLiveHardwareDsp()
                         val wb = _workbench.value
@@ -909,9 +962,14 @@ class ApexTuneViewModel(
         _aiConsoleLogs.update { (listOf(entry) + it).take(30) }
     }
 
-    fun saveGeminiSettings(apiKey: String, model: String, requirePermission: Boolean) {
+    fun saveGeminiSettings(
+        apiKey: String,
+        model: String,
+        requirePermission: Boolean,
+        fullAppControlEnabled: Boolean = engineSettings.value.aiFullAppControlEnabled
+    ) {
         viewModelScope.launch {
-            cacheManager.updateGeminiConfig(apiKey, model, requirePermission)
+            cacheManager.updateGeminiConfig(apiKey, model, requirePermission, fullAppControlEnabled)
             _apiKeyTestStatus.value = if (apiKey.isBlank()) "API key cleared" else "Saved settings for $model"
             _workbench.update { it.copy(statusBanner = "Gemini AI settings saved ($model)") }
         }
@@ -1161,6 +1219,7 @@ class ApexTuneViewModel(
             saturation = HarmonicSaturationConfig(),
             limiter = LimiterConfig(),
             vocalAutotune = VocalAutotuneConfig(),
+            masterBassTone = MasterBassToneConfig(),
             measurement = RewMeasurementSnapshot(),
             statusBanner = "All calibration settings reset to factory defaults"
         )
@@ -1353,6 +1412,70 @@ class ApexTuneViewModel(
         persistWorkbenchImmediately()
     }
 
+    fun updateMasterBassTone(transform: (MasterBassToneConfig) -> MasterBassToneConfig) {
+        _workbench.update { it.copy(masterBassTone = transform(it.masterBassTone)) }
+        syncLiveHardwareDsp()
+    }
+
+    fun toggleMasterBassTonePower(enabled: Boolean) {
+        _workbench.update {
+            it.copy(
+                masterBassTone = it.masterBassTone.copy(masterEnabled = enabled),
+                statusBanner = if (enabled) "Master Bass & Tone Console ON" else "Master Bass & Tone Bypassed (OFF)"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
+    fun applyMasterTonePreset(preset: MasterTonePreset) {
+        val next = when (preset) {
+            MasterTonePreset.FLAT -> MasterBassToneConfig(
+                masterEnabled = true,
+                bassDb = 0f, subBassDb = 0f, punchBassDb = 0f, deepBassDb = 0f,
+                bassBoosterGainPercent = 0f, trebleDb = 0f, midDb = 0f, vocalDb = 0f,
+                activePreset = preset
+            )
+            MasterTonePreset.DEEP_CLUB -> MasterBassToneConfig(
+                masterEnabled = true,
+                bassDb = 4.5f, subBassDb = 6.5f, punchBassDb = 3.5f, deepBassDb = 7.0f,
+                bassBoosterGainPercent = 68f, trebleDb = 2.5f, midDb = -1.0f, vocalDb = 1.5f,
+                activePreset = preset
+            )
+            MasterTonePreset.SPL_BASS -> MasterBassToneConfig(
+                masterEnabled = true,
+                bassDb = 7.0f, subBassDb = 9.0f, punchBassDb = 5.5f, deepBassDb = 8.5f,
+                bassBoosterGainPercent = 88f, trebleDb = 2.0f, midDb = -1.5f, vocalDb = 1.0f,
+                activePreset = preset
+            )
+            MasterTonePreset.CRYSTAL_VOCAL -> MasterBassToneConfig(
+                masterEnabled = true,
+                bassDb = 1.0f, subBassDb = 1.5f, punchBassDb = 1.0f, deepBassDb = 1.0f,
+                bassBoosterGainPercent = 20f, trebleDb = 4.0f, midDb = 2.5f, vocalDb = 6.0f,
+                activePreset = preset
+            )
+            MasterTonePreset.CAR_SQ -> MasterBassToneConfig(activePreset = preset)
+            MasterTonePreset.CINEMA_PUNCH -> MasterBassToneConfig(
+                masterEnabled = true,
+                bassDb = 3.5f, subBassDb = 5.0f, punchBassDb = 6.0f, deepBassDb = 5.5f,
+                bassBoosterGainPercent = 56f, trebleDb = 3.5f, midDb = 1.0f, vocalDb = 4.0f,
+                activePreset = preset
+            )
+        }
+        _workbench.update {
+            it.copy(
+                masterBassTone = next,
+                statusBanner = "Master Tone Preset: ${preset.label}"
+            )
+        }
+        syncLiveHardwareDsp()
+        persistWorkbenchImmediately()
+    }
+
+    fun resetMasterBassToneFlat() {
+        applyMasterTonePreset(MasterTonePreset.FLAT)
+    }
+
     fun setDarkTheme(enabled: Boolean) {
         viewModelScope.launch { cacheManager.updateDarkTheme(enabled) }
     }
@@ -1403,7 +1526,8 @@ class ApexTuneViewModel(
             vocalAutotune = state.vocalAutotune,
             vocalStudio = state.vocalStudio,
             upscale = state.upscale,
-            pluginRack = state.pluginRack
+            pluginRack = state.pluginRack,
+            masterBassTone = state.masterBassTone
         )
     }
 

@@ -9,6 +9,8 @@ import com.example.model.HarmonicSaturationConfig
 import com.example.model.InstrumentFocusMode
 import com.example.model.LimiterConfig
 import com.example.model.LoudnessTarget
+import com.example.model.MasterBassToneConfig
+import com.example.model.MasterTonePreset
 import com.example.model.MusicalNote
 import com.example.model.OversamplingFilterMode
 import com.example.model.SaturationMode
@@ -135,6 +137,27 @@ object WorkbenchStateSerializer {
         props.setProperty("rack.deMud", state.pluginRack.deMudCutDb.toString())
         props.setProperty("rack.deHarsh", state.pluginRack.deHarshCutDb.toString())
         props.setProperty("rack.loudness", state.pluginRack.loudnessTarget.name)
+
+        val mbt = state.masterBassTone
+        props.setProperty("mbt.masterEnabled", mbt.masterEnabled.toString())
+        props.setProperty("mbt.bassEnabled", mbt.bassEnabled.toString())
+        props.setProperty("mbt.bassDb", mbt.bassDb.toString())
+        props.setProperty("mbt.subBassEnabled", mbt.subBassEnabled.toString())
+        props.setProperty("mbt.subBassDb", mbt.subBassDb.toString())
+        props.setProperty("mbt.punchBassEnabled", mbt.punchBassEnabled.toString())
+        props.setProperty("mbt.punchBassDb", mbt.punchBassDb.toString())
+        props.setProperty("mbt.deepBassEnabled", mbt.deepBassEnabled.toString())
+        props.setProperty("mbt.deepBassDb", mbt.deepBassDb.toString())
+        props.setProperty("mbt.bassBoosterEnabled", mbt.bassBoosterEnabled.toString())
+        props.setProperty("mbt.bassBoosterGain", mbt.bassBoosterGainPercent.toString())
+        props.setProperty("mbt.trebleEnabled", mbt.trebleEnabled.toString())
+        props.setProperty("mbt.trebleDb", mbt.trebleDb.toString())
+        props.setProperty("mbt.midEnabled", mbt.midEnabled.toString())
+        props.setProperty("mbt.midDb", mbt.midDb.toString())
+        props.setProperty("mbt.vocalEnabled", mbt.vocalEnabled.toString())
+        props.setProperty("mbt.vocalDb", mbt.vocalDb.toString())
+        props.setProperty("mbt.softClipGuard", mbt.softClipGuardEnabled.toString())
+        props.setProperty("mbt.preset", mbt.activePreset.name)
 
         val writer = StringWriter()
         props.store(writer, "ApexTuneWorkbench")
@@ -321,6 +344,32 @@ object WorkbenchStateSerializer {
             )
         } else base.pluginRack
 
+        val restoredMasterBassTone = if (props.getProperty("mbt.masterEnabled") != null) {
+            MasterBassToneConfig(
+                masterEnabled = props.getProperty("mbt.masterEnabled")?.toBooleanStrictOrNull() ?: true,
+                bassEnabled = props.getProperty("mbt.bassEnabled")?.toBooleanStrictOrNull() ?: true,
+                bassDb = (props.getProperty("mbt.bassDb")?.toFloatOrNull() ?: 2.0f).coerceIn(-12f, 12f),
+                subBassEnabled = props.getProperty("mbt.subBassEnabled")?.toBooleanStrictOrNull() ?: true,
+                subBassDb = (props.getProperty("mbt.subBassDb")?.toFloatOrNull() ?: 3.0f).coerceIn(-12f, 12f),
+                punchBassEnabled = props.getProperty("mbt.punchBassEnabled")?.toBooleanStrictOrNull() ?: true,
+                punchBassDb = (props.getProperty("mbt.punchBassDb")?.toFloatOrNull() ?: 1.5f).coerceIn(-12f, 12f),
+                deepBassEnabled = props.getProperty("mbt.deepBassEnabled")?.toBooleanStrictOrNull() ?: true,
+                deepBassDb = (props.getProperty("mbt.deepBassDb")?.toFloatOrNull() ?: 2.5f).coerceIn(-12f, 12f),
+                bassBoosterEnabled = props.getProperty("mbt.bassBoosterEnabled")?.toBooleanStrictOrNull() ?: true,
+                bassBoosterGainPercent = (props.getProperty("mbt.bassBoosterGain")?.toFloatOrNull() ?: 40f).coerceIn(0f, 100f),
+                trebleEnabled = props.getProperty("mbt.trebleEnabled")?.toBooleanStrictOrNull() ?: true,
+                trebleDb = (props.getProperty("mbt.trebleDb")?.toFloatOrNull() ?: 1.5f).coerceIn(-12f, 12f),
+                midEnabled = props.getProperty("mbt.midEnabled")?.toBooleanStrictOrNull() ?: true,
+                midDb = (props.getProperty("mbt.midDb")?.toFloatOrNull() ?: 0.0f).coerceIn(-12f, 12f),
+                vocalEnabled = props.getProperty("mbt.vocalEnabled")?.toBooleanStrictOrNull() ?: true,
+                vocalDb = (props.getProperty("mbt.vocalDb")?.toFloatOrNull() ?: 2.0f).coerceIn(-12f, 12f),
+                softClipGuardEnabled = props.getProperty("mbt.softClipGuard")?.toBooleanStrictOrNull() ?: true,
+                activePreset = MasterTonePreset.entries.firstOrNull {
+                    it.name == props.getProperty("mbt.preset")
+                } ?: MasterTonePreset.CAR_SQ
+            )
+        } else base.masterBassTone
+
         return base.copy(
             dspMasterEnabled = dspMasterEnabled,
             hasCompletedSpeakerScan = hasCompletedScan,
@@ -339,6 +388,7 @@ object WorkbenchStateSerializer {
             vocalStudio = restoredVocalStudio,
             upscale = restoredUpscale,
             pluginRack = restoredRack,
+            masterBassTone = restoredMasterBassTone,
             measurement = base.measurement.copy(
                 targetDb = computeTargetCurve(targetCurve),
                 detectedSpeakers = restoredChannels.count { it.detected },

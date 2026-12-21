@@ -65,7 +65,8 @@ data class EngineSettings(
     val cacheBudgetMb: Int = 500,
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-3.8-flash-lite",
-    val aiRequirePermissionBeforeAction: Boolean = true
+    val aiRequirePermissionBeforeAction: Boolean = true,
+    val aiFullAppControlEnabled: Boolean = true
 )
 
 class LocalCacheManager(private val context: Context) {
@@ -91,6 +92,7 @@ class LocalCacheManager(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val AI_REQUIRE_PERMISSION = booleanPreferencesKey("ai_require_permission")
+        val AI_FULL_APP_CONTROL = booleanPreferencesKey("ai_full_app_control")
         val WORKBENCH_STATE_JSON = stringPreferencesKey("workbench_state_json")
     }
 
@@ -112,7 +114,8 @@ class LocalCacheManager(private val context: Context) {
             cacheBudgetMb = (prefs[Keys.CACHE_BUDGET_MB] ?: 500).coerceIn(50, 500),
             geminiApiKey = prefs[Keys.GEMINI_API_KEY].orEmpty(),
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-3.8-flash-lite",
-            aiRequirePermissionBeforeAction = prefs[Keys.AI_REQUIRE_PERMISSION] ?: true
+            aiRequirePermissionBeforeAction = prefs[Keys.AI_REQUIRE_PERMISSION] ?: true,
+            aiFullAppControlEnabled = prefs[Keys.AI_FULL_APP_CONTROL] ?: true
         )
     }
 
@@ -138,12 +141,14 @@ class LocalCacheManager(private val context: Context) {
     suspend fun updateGeminiConfig(
         apiKey: String,
         model: String,
-        requirePermissionBeforeAction: Boolean
+        requirePermissionBeforeAction: Boolean,
+        fullAppControlEnabled: Boolean = true
     ) {
         context.dspPrefsDataStore.edit { prefs ->
             prefs[Keys.GEMINI_API_KEY] = apiKey.trim()
             prefs[Keys.GEMINI_MODEL] = model.trim().ifBlank { "gemini-3.8-flash-lite" }
             prefs[Keys.AI_REQUIRE_PERMISSION] = requirePermissionBeforeAction
+            prefs[Keys.AI_FULL_APP_CONTROL] = fullAppControlEnabled
         }
     }
 
